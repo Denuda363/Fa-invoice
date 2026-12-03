@@ -163,7 +163,9 @@ export function ActivationOfferPanel({
         order: createdOrder,
         text:
           createdOrder.status === "APPROVED" && createdOrder.issuedCode
-            ? `Pembelian paket ${createdOrder.planName} berhasil! Kode aktivasi Anda sudah terbit di bawah dan siap digunakan.`
+            ? createdOrder.finalPrice === 0
+              ? `Paket gratis ${createdOrder.planName} (Rp 0) berhasil diproses! Kode aktivasi otomatis diterbitkan di bawah tanpa perlu verifikasi.`
+              : `Pembelian paket ${createdOrder.planName} berhasil! Kode aktivasi Anda sudah terbit di bawah dan siap digunakan.`
             : `Pesanan ${createdOrder.orderNumber} untuk ${createdOrder.planName} berhasil dikirim. Silakan lakukan pembayaran/konfirmasi agar Developer segera menerbitkan kode aktivasi Anda.`,
       });
     } catch (err) {
@@ -399,8 +401,16 @@ export function ActivationOfferPanel({
                           </span>
                         </div>
                       )}
-                      <div className="text-lg font-black text-slate-900">
-                        {formatCurrency(pricing.finalPrice)}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-lg font-black text-slate-900">
+                          {pricing.finalPrice === 0 ? "Gratis (Rp 0)" : formatCurrency(pricing.finalPrice)}
+                        </span>
+                        {pricing.finalPrice === 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                            <Zap size={10} />
+                            Kode Otomatis
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -424,7 +434,13 @@ export function ActivationOfferPanel({
                     }`}
                   >
                     <ShoppingCart size={14} />
-                    <span>{isSelected ? "Paket Dipilih (Isi Form di Bawah)" : "Pilih & Beli Paket"}</span>
+                    <span>
+                      {isSelected
+                        ? "Paket Dipilih (Isi Form di Bawah)"
+                        : pricing.finalPrice === 0
+                        ? "Ambil Paket Gratis (Rp 0)"
+                        : "Pilih & Beli Paket"}
+                    </span>
                   </button>
                 </div>
               );
@@ -484,13 +500,23 @@ export function ActivationOfferPanel({
             </button>
           </div>
 
-          {developerContact.paymentNote && (
-            <div className="rounded-xl bg-white border border-indigo-200 px-3.5 py-2.5 text-[11px] text-slate-700 leading-relaxed">
-              <span className="font-bold text-indigo-700 block mb-0.5">
-                Informasi Pembayaran Developer:
-              </span>
-              {developerContact.paymentNote}
+          {selectedPlanPricing.finalPrice === 0 ? (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-[11px] text-emerald-900 leading-relaxed flex items-start gap-2">
+              <Zap size={15} className="text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold block">Paket Gratis (Rp 0) — Penerbitan Otomatis</span>
+                Kode aktivasi akan langsung dibuat secara otomatis setelah Anda mengisi nama dan menekan tombol di bawah, tanpa menunggu verifikasi Developer.
+              </div>
             </div>
+          ) : (
+            developerContact.paymentNote && (
+              <div className="rounded-xl bg-white border border-indigo-200 px-3.5 py-2.5 text-[11px] text-slate-700 leading-relaxed">
+                <span className="font-bold text-indigo-700 block mb-0.5">
+                  Informasi Pembayaran Developer:
+                </span>
+                {developerContact.paymentNote}
+              </div>
+            )
           )}
 
           <form onSubmit={handleSubmitPurchase} className="space-y-3">
@@ -510,7 +536,9 @@ export function ActivationOfferPanel({
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Nomor WhatsApp *
+                  {selectedPlanPricing.finalPrice === 0
+                    ? "Nomor WhatsApp (Opsional)"
+                    : "Nomor WhatsApp *"}
                 </label>
                 <input
                   type="text"
@@ -522,7 +550,9 @@ export function ActivationOfferPanel({
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Email (Opsional jika WA diisi)
+                  {selectedPlanPricing.finalPrice === 0
+                    ? "Email (Opsional)"
+                    : "Email (Opsional jika WA diisi)"}
                 </label>
                 <input
                   type="email"
@@ -532,36 +562,40 @@ export function ActivationOfferPanel({
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Metode Pembayaran
-                </label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  {PAYMENT_METHODS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {selectedPlanPricing.finalPrice > 0 && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Metode Pembayaran
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Catatan Pembayaran / Nama Pengirim Transfer (Opsional)
-              </label>
-              <input
-                type="text"
-                value={paymentNote}
-                onChange={(e) => setPaymentNote(e.target.value)}
-                placeholder="Contoh: Transfer BCA a.n Budi Santoso / Sudah bayar via QRIS"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+            {selectedPlanPricing.finalPrice > 0 && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Catatan Pembayaran / Nama Pengirim Transfer (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={paymentNote}
+                  onChange={(e) => setPaymentNote(e.target.value)}
+                  placeholder="Contoh: Transfer BCA a.n Budi Santoso / Sudah bayar via QRIS"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
@@ -576,10 +610,12 @@ export function ActivationOfferPanel({
                 disabled={isPurchasing}
                 className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs sm:text-sm font-bold text-white shadow-sm disabled:opacity-50"
               >
-                <Send size={14} />
+                {selectedPlanPricing.finalPrice === 0 ? <Zap size={14} /> : <Send size={14} />}
                 <span>
                   {isPurchasing
                     ? "Memproses Pesanan..."
+                    : selectedPlanPricing.finalPrice === 0
+                    ? "Buat & Dapatkan Kode Gratis (Rp 0)"
                     : config.autoFulfillOrders
                     ? `Beli & Dapatkan Kode (${formatCurrency(selectedPlanPricing.finalPrice)})`
                     : `Kirim Pesanan Paket (${formatCurrency(selectedPlanPricing.finalPrice)})`}

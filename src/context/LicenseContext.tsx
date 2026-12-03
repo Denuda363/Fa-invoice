@@ -759,17 +759,20 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const buyerName = input.buyerName.trim().slice(0, 120);
     const buyerWhatsapp = input.buyerWhatsapp.trim().slice(0, 40);
     const buyerEmail = input.buyerEmail.trim().slice(0, 160);
-    const paymentMethod = input.paymentMethod.trim().slice(0, 80) || "Transfer Bank";
     const paymentNote = input.paymentNote.trim().slice(0, 300);
+
+    const pricing = calculatePlanPricing(plan, configRef.current.globalPromo, Date.now());
+    const isFreePackage = pricing.finalPrice === 0;
+    const paymentMethod = isFreePackage
+      ? "Gratis (Rp 0)"
+      : input.paymentMethod.trim().slice(0, 80) || "Transfer Bank";
 
     if (!buyerName) {
       throw new Error("Nama pembeli atau nama usaha wajib diisi.");
     }
-    if (!buyerWhatsapp && !buyerEmail) {
+    if (!isFreePackage && !buyerWhatsapp && !buyerEmail) {
       throw new Error("Isi minimal Nomor WhatsApp atau Email agar kode aktivasi dapat dikirim.");
     }
-
-    const pricing = calculatePlanPricing(plan, configRef.current.globalPromo, Date.now());
     const isLifetime = plan.durationType === "lifetime";
     const durationUnit: DurationUnit = isLifetime ? "days" : plan.durationUnit || "days";
     const durationValue = isLifetime
@@ -794,7 +797,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .join(" + ")
       .slice(0, 150);
 
-    const autoFulfill = Boolean(configRef.current.autoFulfillOrders);
+    const autoFulfill = isFreePackage || Boolean(configRef.current.autoFulfillOrders);
 
     if (autoFulfill) {
       const issuedCode = generateActivationCodeString("AF");
@@ -836,7 +839,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         paymentNote,
         status: "APPROVED",
         issuedCode,
-        adminNote: "Kode aktivasi sekali pakai diterbitkan otomatis setelah pembelian paket.",
+        adminNote: isFreePackage
+          ? "Kode aktivasi sekali pakai diterbitkan otomatis (paket gratis Rp 0 tanpa verifikasi)."
+          : "Kode aktivasi sekali pakai diterbitkan otomatis setelah pembelian paket.",
         createdAt: nowIso,
         processedAt: nowIso,
       };

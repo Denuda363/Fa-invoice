@@ -2078,7 +2078,7 @@ export function DeveloperModeModal() {
                     <span>Penerbitan Kode Saat Pengguna Membeli Paket</span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Pilih apakah pembelian paket langsung menerbitkan kode aktivasi otomatis atau menunggu persetujuan Anda di tab Pesanan Masuk.
+                    Pilih apakah pembelian paket berbayar langsung menerbitkan kode aktivasi otomatis atau menunggu persetujuan Anda di tab Pesanan Masuk. Khusus paket dengan harga Rp 0, kode aktivasi selalu dibuat otomatis tanpa verifikasi.
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-2 cursor-pointer px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold shrink-0">
