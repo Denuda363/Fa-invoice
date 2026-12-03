@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { Customer, Invoice } from "../types";
-import { formatCurrency } from "../utils";
+import {
+  addDaysLocalISO,
+  diffCalendarDays,
+  formatCurrency,
+  getTodayLocalISO,
+  normalizeExcelDateToISO,
+  parseLocalDate,
+} from "../utils";
 import {
   Plus,
   Trash2,
@@ -19,7 +26,6 @@ import {
   X,
   Lock,
 } from "lucide-react";
-import { addDays, format, differenceInDays } from "date-fns";
 import { CustomerSelect } from "./CustomerSelect";
 import * as XLSX from "xlsx";
 import { useLicense } from "../context/LicenseContext";
@@ -68,13 +74,13 @@ export function BulkInputFaktur({
   >(null);
 
   const createEmptyRow = (termDays = 30): InvoiceRow => {
-    const today = new Date();
+    const todayISO = getTodayLocalISO();
     return {
       id: crypto.randomUUID(),
       invoiceNumber: "",
-      date: format(today, "yyyy-MM-dd"),
+      date: todayISO,
       termDays,
-      dueDate: format(addDays(today, termDays), "yyyy-MM-dd"),
+      dueDate: addDaysLocalISO(todayISO, termDays),
       totalAmount: "",
     };
   };
@@ -155,8 +161,8 @@ export function BulkInputFaktur({
           rows: g.rows.map((row) => ({
             ...row,
             termDays: term,
-            dueDate: row.date
-              ? format(addDays(new Date(row.date), term), "yyyy-MM-dd")
+            dueDate: row.date && parseLocalDate(row.date)
+              ? addDaysLocalISO(row.date, term)
               : row.dueDate,
           })),
         };
@@ -180,19 +186,13 @@ export function BulkInputFaktur({
           const newRow = { ...row, [field]: value };
 
           if (field === "date" || field === "termDays") {
-            if (newRow.date && typeof newRow.termDays === "number") {
-              newRow.dueDate = format(
-                addDays(new Date(newRow.date), newRow.termDays),
-                "yyyy-MM-dd"
-              );
+            if (newRow.date && parseLocalDate(newRow.date) && typeof newRow.termDays === "number" && !isNaN(newRow.termDays)) {
+              newRow.dueDate = addDaysLocalISO(newRow.date, newRow.termDays);
             }
           } else if (field === "dueDate") {
             if (newRow.date && newRow.dueDate) {
-              const diff = differenceInDays(
-                new Date(newRow.dueDate),
-                new Date(newRow.date)
-              );
-              newRow.termDays = diff >= 0 ? diff : "";
+              const diff = diffCalendarDays(newRow.dueDate, newRow.date);
+              newRow.termDays = diff !== null && diff >= 0 ? diff : "";
             }
           }
 
@@ -278,10 +278,11 @@ export function BulkInputFaktur({
       openLicenseModal("Impor Faktur Excel & Template Excel");
       return;
     }
+    const todayISO = getTodayLocalISO();
     const aoa = [
       ["KONSUMEN", "NO FAKTUR", "TANGGAL FAKTUR", "TERMIN (HARI)", "TOTAL TAGIHAN"],
-      ["BD DIAN JATITUJUH", "INV-1001", format(new Date(), "yyyy-MM-dd"), "30", "500000"],
-      ["BD DIAN JATITUJUH", "INV-1002", format(new Date(), "yyyy-MM-dd"), "30", "750000"],
+      ["BD DIAN JATITUJUH", "INV-1001", todayISO, "30", "500000"],
+      ["BD DIAN JATITUJUH", "INV-1002", todayISO, "30", "750000"],
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
@@ -317,37 +318,36 @@ export function BulkInputFaktur({
           if (!row || row.length === 0) return;
 
           const rowIndex = index + 2;
-          const custName = (row[0] || "").toString().trim();
-          const invNum = (row[1] || "").toString().trim();
-
-          let dateStr = row[2];
-          if (dateStr === undefined || dateStr === null || dateStr === "") {
-            dateStr = format(new Date(), "yyyy-MM-dd");
-          } else if (typeof dateStr === "number") {
-            const d = new Date(Math.round((dateStr - 25569) * 86400 * 1000));
-            dateStr = d.toISOString().split("T")[0];
-          } else {
-            dateStr = String(dateStr);
-          }
+          const custName = (row[0] ?? "").toString().trim();
+          const invNum = (row[1] ?? "").toString().trim();
+          const rawDateCell = row[2];
+          const todayISO = getTodayLocalISO();
+          const dateStr =
+            rawDateCell === undefined || rawDateCell === null || String(rawDateCell).trim() === ""
+              ? todayISO
+              : normalizeExcelDateToISO(rawDateCell, "");
 
           const termRaw = row[3];
           let term = 30;
-          if (termRaw !== undefined && termRaw !== null && termRaw !== "") {
-            term = parseInt(String(termRaw), 10);
-            if (isNaN(term)) term = 30;
+          if (termRaw !== undefined && termRaw !== null && String(termRaw).trim() !== "") {
+            const parsedTerm = parseInt(String(termRaw), 10);
+            term = isNaN(parsedTerm) || parsedTerm < 0 ? 30 : parsedTerm;
           }
 
           const amountRaw = row[4];
-          let amount = "";
-          if (amountRaw !== undefined && amountRaw !== null && amountRaw !== "") {
-            amount = amountRaw.toString().trim();
-          }
+          const amountClean =
+            amountRaw !== undefined && amountRaw !== null
+              ? String(amountRaw).replace(/[^\d.-]/g, "").trim()
+              : "";
+          const parsedAmount = parseFloat(amountClean);
 
           const rowErrors: string[] = [];
           if (!custName) rowErrors.push("Konsumen kosong");
           if (!invNum) rowErrors.push("No Faktur kosong");
-          if (!amount) rowErrors.push("Total Tagihan kosong");
-          else if (isNaN(parseFloat(amount))) rowErrors.push("Total Tagihan bukan angka");
+          if (!dateStr) rowErrors.push("Format Tanggal Faktur tidak valid");
+          if (!amountClean) rowErrors.push("Total Tagihan kosong");
+          else if (isNaN(parsedAmount) || parsedAmount <= 0)
+            rowErrors.push("Total Tagihan harus angka lebih dari 0");
 
           if (rowErrors.length > 0) {
             errors.push(`Baris ${rowIndex}: ${rowErrors.join(", ")}`);
@@ -362,8 +362,8 @@ export function BulkInputFaktur({
             invoiceNumber: invNum,
             date: dateStr,
             termDays: term,
-            dueDate: format(addDays(new Date(dateStr), term), "yyyy-MM-dd"),
-            totalAmount: amount.toString(),
+            dueDate: addDaysLocalISO(dateStr, term),
+            totalAmount: parsedAmount.toString(),
           });
         });
 
@@ -427,9 +427,9 @@ export function BulkInputFaktur({
         (r) =>
           r.invoiceNumber.trim() &&
           group.customerName.trim() &&
-          r.date &&
-          r.dueDate &&
-          r.totalAmount
+          Boolean(parseLocalDate(r.date)) &&
+          Boolean(parseLocalDate(r.dueDate)) &&
+          r.totalAmount !== ""
       );
 
       const processedInvoices = validRows.map((r) => {
@@ -449,7 +449,7 @@ export function BulkInputFaktur({
     if (allValidRows.length === 0) {
       setFormNotice({
         type: "error",
-        text: "Harap isi minimal satu faktur dengan lengkap beserta nama konsumennya.",
+        text: "Harap isi minimal satu faktur dengan lengkap beserta nama konsumen dan tanggal yang valid.",
       });
       return;
     }

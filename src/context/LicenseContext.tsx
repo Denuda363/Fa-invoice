@@ -204,6 +204,7 @@ interface LicenseContextValue {
 
   redeemActivationCode: (rawCode: string) => Promise<{ ok: boolean; message: string }>;
   isCodeUsed: (code: string | null | undefined) => boolean;
+  getIssuedCodeState: (code: string | null | undefined) => "READY" | "USED" | "REVOKED" | "DELETED";
 
   // User Package Purchase & Order Tracking
   myOrders: ActivationOrder[];
@@ -264,7 +265,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [myOrderIds, setMyOrderIds] = useState<string[]>(() => loadMyOrderIds());
   const [myOrders, setMyOrders] = useState<ActivationOrder[]>([]);
   const [usedCodesLocal, setUsedCodesLocal] = useState<string[]>(() => loadUsedCodesLocal());
-  const [usedIssuedCodesMap, setUsedIssuedCodesMap] = useState<Record<string, boolean>>({});
+  const [issuedCodeStatusMap, setIssuedCodeStatusMap] = useState<
+    Record<string, "UNUSED" | "USED" | "REVOKED" | "DELETED">
+  >({});
   const [activationOrders, setActivationOrders] = useState<ActivationOrder[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
 
@@ -281,8 +284,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       saveUsedCodesLocal(next);
       return next;
     });
-    setUsedIssuedCodesMap((prev) =>
-      prev[normalizedCode] ? prev : { ...prev, [normalizedCode]: true }
+    setIssuedCodeStatusMap((prev) =>
+      prev[normalizedCode] === "USED" ? prev : { ...prev, [normalizedCode]: "USED" }
     );
   };
 
@@ -438,7 +441,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     const codes = myIssuedCodesKey ? myIssuedCodesKey.split(",").filter(Boolean) : [];
     if (codes.length === 0) {
-      setUsedIssuedCodesMap({});
+      setIssuedCodeStatusMap({});
       return;
     }
 
@@ -446,10 +449,12 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       onSnapshot(
         doc(db, ACTIVATION_CODES_COLLECTION, code),
         (snap) => {
-          const isUsed = snap.exists() && (snap.data() as ActivationCodeRecord).status === "USED";
-          setUsedIssuedCodesMap((prev) => {
-            if (Boolean(prev[code]) === isUsed) return prev;
-            return { ...prev, [code]: isUsed };
+          const nextStatus: "UNUSED" | "USED" | "REVOKED" | "DELETED" = !snap.exists()
+            ? "DELETED"
+            : (snap.data() as ActivationCodeRecord).status;
+          setIssuedCodeStatusMap((prev) => {
+            if (prev[code] === nextStatus) return prev;
+            return { ...prev, [code]: nextStatus };
           });
         },
         (err) => {
@@ -474,17 +479,36 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         set.add(normalizeActivationCode(rec.code));
       }
     });
-    Object.entries(usedIssuedCodesMap).forEach(([code, used]) => {
-      if (used) {
+    Object.entries(issuedCodeStatusMap).forEach(([code, status]) => {
+      if (status === "USED") {
         set.add(normalizeActivationCode(code));
       }
     });
     return set;
-  }, [usedCodesLocal, config.licenseStatus.lastActivatedCode, activationCodes, usedIssuedCodesMap]);
+  }, [usedCodesLocal, config.licenseStatus.lastActivatedCode, activationCodes, issuedCodeStatusMap]);
 
   const isCodeUsed = (code: string | null | undefined): boolean => {
     if (!code) return false;
     return usedCodeSet.has(normalizeActivationCode(code));
+  };
+
+  const getIssuedCodeState = (
+    code: string | null | undefined
+  ): "READY" | "USED" | "REVOKED" | "DELETED" => {
+    if (!code) return "DELETED";
+    const norm = normalizeActivationCode(code);
+    if (usedCodeSet.has(norm)) return "USED";
+    const live = issuedCodeStatusMap[norm];
+    if (live === "REVOKED" || live === "DELETED" || live === "USED") {
+      return live;
+    }
+    const devRecord = activationCodes.find((c) => normalizeActivationCode(c.code) === norm);
+    if (devRecord) {
+      if (devRecord.status === "REVOKED" || devRecord.status === "USED") {
+        return devRecord.status;
+      }
+    }
+    return "READY";
   };
 
   const validityInfo = useMemo(
@@ -1293,6 +1317,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         verifyAndUnlockDeveloper,
         redeemActivationCode,
         isCodeUsed,
+        getIssuedCodeState,
         myOrders,
         purchaseActivationPackage,
         dismissMyOrder,

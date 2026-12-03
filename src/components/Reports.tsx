@@ -1,9 +1,34 @@
 import React, { useState, useRef } from "react";
 import { Invoice, Customer, CompanyProfile } from "../types";
-import { formatCurrency, cn } from "../utils";
-import { format, differenceInDays } from "date-fns";
+import {
+  formatCurrency,
+  cn,
+  diffCalendarDays,
+  getTodayLocalISO,
+  normalizeExcelDateToISO,
+  parseLocalDate,
+  safeFormatDate,
+  toLocalISODate,
+} from "../utils";
 import { id } from "date-fns/locale";
-import { FileDown, FileText, Search, Filter, CheckSquare, Square, Check, Upload, Calendar, RotateCcw, X, Banknote, Lock } from "lucide-react";
+import {
+  FileDown,
+  FileText,
+  Search,
+  Filter,
+  CheckSquare,
+  Square,
+  Check,
+  Upload,
+  Calendar,
+  RotateCcw,
+  X,
+  Banknote,
+  Lock,
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+} from "lucide-react";
 import * as XLSX from "xlsx-js-style";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
@@ -43,8 +68,22 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   const [amountMaxValue, setAmountMaxValue] = useState("");
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState(new Set<string>());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const showNotice = (type: "success" | "error", text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 5500);
+  };
 
   let filteredInvoices = invoices;
 
@@ -56,54 +95,65 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   } else if (statusFilter === "OVERDUE") {
     filteredInvoices = filteredInvoices.filter((inv) => {
       if (inv.status === "PAID") return false;
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const dueDate = new Date(inv.dueDate);
-      dueDate.setHours(0, 0, 0, 0);
-      return differenceInDays(dueDate, today) < 0;
+      const totalPaid = inv.payments.reduce((s, p) => s + p.amount, 0);
+      if (Math.max(0, inv.totalAmount - totalPaid) <= 0) return false;
+      const d = diffCalendarDays(inv.dueDate);
+      return d !== null && d < 0;
     });
   }
 
   // Filter Tanggal Faktur (Invoice Date)
   if (invoiceStartDate) {
-    filteredInvoices = filteredInvoices.filter((inv) => {
-      const invDate = new Date(inv.date);
-      invDate.setHours(0, 0, 0, 0);
-      const start = new Date(invoiceStartDate);
-      start.setHours(0, 0, 0, 0);
-      return invDate >= start;
-    });
+    const start = parseLocalDate(invoiceStartDate);
+    if (start) {
+      const startTime = new Date(start.getFullYear(), start.getMonth(), start.getDate()).getTime();
+      filteredInvoices = filteredInvoices.filter((inv) => {
+        const invDate = parseLocalDate(inv.date);
+        if (!invDate) return false;
+        const invTime = new Date(invDate.getFullYear(), invDate.getMonth(), invDate.getDate()).getTime();
+        return invTime >= startTime;
+      });
+    }
   }
 
   if (invoiceEndDate) {
-    filteredInvoices = filteredInvoices.filter((inv) => {
-      const invDate = new Date(inv.date);
-      invDate.setHours(0, 0, 0, 0);
-      const end = new Date(invoiceEndDate);
-      end.setHours(23, 59, 59, 999);
-      return invDate <= end;
-    });
+    const end = parseLocalDate(invoiceEndDate);
+    if (end) {
+      const endTime = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999).getTime();
+      filteredInvoices = filteredInvoices.filter((inv) => {
+        const invDate = parseLocalDate(inv.date);
+        if (!invDate) return false;
+        const invTime = new Date(invDate.getFullYear(), invDate.getMonth(), invDate.getDate()).getTime();
+        return invTime <= endTime;
+      });
+    }
   }
 
   // Filter Tanggal Jatuh Tempo (Due Date)
   if (startDate) {
-    filteredInvoices = filteredInvoices.filter((inv) => {
-      const dueDate = new Date(inv.dueDate);
-      dueDate.setHours(0, 0, 0, 0);
-      const start = new Date(startDate);
-      start.setHours(0, 0, 0, 0);
-      return dueDate >= start;
-    });
+    const start = parseLocalDate(startDate);
+    if (start) {
+      const startTime = new Date(start.getFullYear(), start.getMonth(), start.getDate()).getTime();
+      filteredInvoices = filteredInvoices.filter((inv) => {
+        const dueDate = parseLocalDate(inv.dueDate);
+        if (!dueDate) return false;
+        const dueTime = new Date(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate()).getTime();
+        return dueTime >= startTime;
+      });
+    }
   }
 
   if (endDate) {
-    filteredInvoices = filteredInvoices.filter((inv) => {
-      const dueDate = new Date(inv.dueDate);
-      dueDate.setHours(0, 0, 0, 0);
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      return dueDate <= end;
-    });
+    const end = parseLocalDate(endDate);
+    if (end) {
+      const endTime = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999).getTime();
+      filteredInvoices = filteredInvoices.filter((inv) => {
+        const dueDate = parseLocalDate(inv.dueDate);
+        if (!dueDate) return false;
+        const dueTime = new Date(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate()).getTime();
+        return dueTime <= endTime;
+      });
+    }
   }
 
   if (searchTerm) {
@@ -117,24 +167,18 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     const filterAge = parseInt(customAgeFilter, 10);
     if (!isNaN(filterAge)) {
       filteredInvoices = filteredInvoices.filter((inv) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const dueDate = new Date(inv.dueDate);
-        dueDate.setHours(0, 0, 0, 0);
-        const diffDays = differenceInDays(dueDate, today);
-        return diffDays >= 0 && diffDays <= filterAge;
+        const diffDays = diffCalendarDays(inv.dueDate);
+        return diffDays !== null && diffDays >= 0 && diffDays <= filterAge;
       });
     }
   }
 
   filteredInvoices = filteredInvoices.filter((inv) => {
     if (customAgeFilter) return true; // skip this filter if custom age is used
+    if (dueDateFilter === "ALL") return true;
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const dueDate = new Date(inv.dueDate);
-    dueDate.setHours(0, 0, 0, 0);
-    const diffDays = differenceInDays(dueDate, today);
+    const diffDays = diffCalendarDays(inv.dueDate);
+    if (diffDays === null) return false;
 
     switch (dueDateFilter) {
       case "OVERDUE":
@@ -182,7 +226,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       filteredInvoices.forEach((inv) => {
         const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
         const val =
-          amountTarget === "TOTAL" ? inv.totalAmount : inv.totalAmount - totalPaid;
+          amountTarget === "TOTAL"
+            ? inv.totalAmount
+            : Math.max(0, inv.totalAmount - totalPaid);
         customerTotals.set(
           inv.customerName,
           (customerTotals.get(inv.customerName) || 0) + val
@@ -196,7 +242,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       filteredInvoices = filteredInvoices.filter((inv) => {
         const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
         const targetNominal =
-          amountTarget === "TOTAL" ? inv.totalAmount : inv.totalAmount - totalPaid;
+          amountTarget === "TOTAL"
+            ? inv.totalAmount
+            : Math.max(0, inv.totalAmount - totalPaid);
         return matchesNominalCondition(targetNominal);
       });
     }
@@ -244,24 +292,38 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       return;
     }
     if (selectedIds.size === 0) return;
-    if (window.confirm(`Anda yakin ingin memproses pelunasan untuk ${selectedIds.size} faktur terpilih?`)) {
-      const today = format(new Date(), "yyyy-MM-dd");
-      const payments = [];
-      for (const id of Array.from(selectedIds)) {
-        const inv = invoices.find(i => i.id === id);
-        if (inv && inv.status !== "PAID") {
-          const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-          const remaining = inv.totalAmount - totalPaid;
-          if (remaining > 0) {
-            payments.push({ invoiceId: id, amount: remaining, date: today });
-          }
+
+    const paymentsToProcess: { invoiceId: string; amount: number; date: string }[] = [];
+    const today = getTodayLocalISO();
+    for (const selectedId of Array.from(selectedIds as Set<string>)) {
+      const inv = invoices.find((i) => i.id === selectedId);
+      if (inv && inv.status !== "PAID") {
+        const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
+        const remaining = Math.max(0, inv.totalAmount - totalPaid);
+        if (remaining > 0) {
+          paymentsToProcess.push({ invoiceId: selectedId, amount: remaining, date: today });
         }
       }
-      if (onBulkPay && payments.length > 0) {
-        onBulkPay(payments);
-        setSelectedIds(new Set());
-      }
     }
+
+    if (paymentsToProcess.length === 0) {
+      showNotice("error", "Faktur yang dipilih sudah lunas seluruhnya.");
+      setSelectedIds(new Set());
+      return;
+    }
+
+    setPendingConfirm({
+      title: "Konfirmasi Pelunasan Massal",
+      message: `Anda yakin ingin memproses pelunasan untuk ${paymentsToProcess.length} faktur terpilih?`,
+      confirmLabel: "Ya, Lunasi Terpilih",
+      onConfirm: () => {
+        if (onBulkPay) {
+          onBulkPay(paymentsToProcess);
+          setSelectedIds(new Set());
+          showNotice("success", `${paymentsToProcess.length} faktur berhasil dilunasi.`);
+        }
+      },
+    });
   };
 
   const handleSinglePayClick = (inv: Invoice) => {
@@ -274,7 +336,11 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     onPayFaktur?.(inv);
   };
 
-  const selectableInvoices = filteredInvoices.filter((inv) => inv.status !== "PAID");
+  const selectableInvoices = filteredInvoices.filter((inv) => {
+    if (inv.status === "PAID") return false;
+    const paid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
+    return Math.max(0, inv.totalAmount - paid) > 0;
+  });
   const isAllFilteredSelected =
     selectableInvoices.length > 0 && selectableInvoices.every((inv) => selectedIds.has(inv.id));
 
@@ -308,7 +374,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     (sum, inv) => sum + inv.payments.reduce((pSum, p) => pSum + p.amount, 0),
     0
   );
-  const selectedTotalRemaining = selectedTotalNominal - selectedTotalPaid;
+  const selectedTotalRemaining = selectedInvoices.reduce((sum, inv) => {
+    const paid = inv.payments.reduce((pSum, p) => pSum + p.amount, 0);
+    return sum + Math.max(0, inv.totalAmount - paid);
+  }, 0);
 
   const downloadPaymentTemplate = () => {
     if (importPayLocked) {
@@ -319,7 +388,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     }
     const aoa: any[][] = [
       ["NO FAKTUR", "NOMINAL BAYAR", "TANGGAL BAYAR"],
-      ["INV-1001", "500000", format(new Date(), "yyyy-MM-dd")],
+      ["INV-1001", "500000", getTodayLocalISO()],
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -349,62 +418,87 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
         // Skip header row
         const rows = jsonData.slice(1);
-        
-        const payments: { invoiceId: string, amount: number, date: string }[] = [];
+        const payments: { invoiceId: string; amount: number; date: string }[] = [];
         const errors: string[] = [];
+        const queuedByInvoice = new Map<string, number>();
+        const todayISO = getTodayLocalISO();
 
         rows.forEach((row, index) => {
           if (!row || row.length === 0) return;
 
-          const invNum = (row[0] || "").toString().trim();
-          let amountStr = row[1];
-          let dateStr = row[2];
+          const invNum = (row[0] ?? "").toString().trim();
+          const amountRaw = row[1];
+          const dateRaw = row[2];
 
           if (!invNum) return;
 
-          const invoice = invoices.find(inv => inv.invoiceNumber === invNum);
+          const invoice = invoices.find(
+            (inv) => inv.invoiceNumber.trim().toLowerCase() === invNum.toLowerCase()
+          );
           if (!invoice) {
-             errors.push(`Baris ${index + 2}: Faktur ${invNum} tidak ditemukan`);
-             return;
+            errors.push(`Baris ${index + 2}: Faktur ${invNum} tidak ditemukan`);
+            return;
           }
 
-          let amount = parseFloat(amountStr);
-          if (isNaN(amount) || amount <= 0) {
-             errors.push(`Baris ${index + 2}: Nominal bayar tidak valid untuk Faktur ${invNum}`);
-             return;
+          const amount = typeof amountRaw === "number" ? amountRaw : parseFloat(String(amountRaw).replace(/,/g, ""));
+          if (!Number.isFinite(amount) || amount <= 0) {
+            errors.push(`Baris ${index + 2}: Nominal bayar tidak valid untuk Faktur ${invNum}`);
+            return;
           }
 
-          if (dateStr === undefined || dateStr === null || dateStr === "") {
-             dateStr = format(new Date(), "yyyy-MM-dd");
-          } else if (typeof dateStr === "number") {
-             const d = new Date(Math.round((dateStr - 25569) * 86400 * 1000));
-             dateStr = d.toISOString().split("T")[0];
-          } else {
-             dateStr = String(dateStr);
+          const alreadyPaid = invoice.payments.reduce((sum, p) => sum + p.amount, 0);
+          const alreadyQueued = queuedByInvoice.get(invoice.id) || 0;
+          const remainingAllowed = Math.max(0, invoice.totalAmount - alreadyPaid - alreadyQueued);
+          if (remainingAllowed <= 0) {
+            errors.push(`Baris ${index + 2}: Faktur ${invNum} sudah lunas`);
+            return;
+          }
+          if (amount > remainingAllowed) {
+            errors.push(
+              `Baris ${index + 2}: Nominal ${formatCurrency(amount)} melebihi sisa tagihan Faktur ${invNum} (${formatCurrency(remainingAllowed)})`
+            );
+            return;
           }
 
+          let parsedDate = todayISO;
+          const hasDateValue = dateRaw !== undefined && dateRaw !== null && String(dateRaw).trim() !== "";
+          if (hasDateValue) {
+            const normalized = normalizeExcelDateToISO(dateRaw, "");
+            if (!normalized) {
+              errors.push(`Baris ${index + 2}: Format tanggal tidak valid untuk Faktur ${invNum}`);
+              return;
+            }
+            parsedDate = normalized;
+          }
+
+          queuedByInvoice.set(invoice.id, alreadyQueued + amount);
           payments.push({
-             invoiceId: invoice.id,
-             amount,
-             date: dateStr
+            invoiceId: invoice.id,
+            amount,
+            date: parsedDate,
           });
         });
 
         if (errors.length > 0) {
-           alert("Terdapat error saat import:\n" + errors.join("\n"));
+          showNotice("error", `Terdapat error saat import: ${errors.slice(0, 3).join("; ")}${errors.length > 3 ? ` (+${errors.length - 3} lainnya)` : ""}`);
         } else if (payments.length > 0 && onBulkPay) {
-           if (window.confirm(`Apakah Anda yakin ingin memproses ${payments.length} pembayaran?`)) {
+          setPendingConfirm({
+            title: "Konfirmasi Import Pembayaran",
+            message: `Apakah Anda yakin ingin memproses ${payments.length} pembayaran dari file Excel?`,
+            confirmLabel: "Ya, Proses Pembayaran",
+            onConfirm: () => {
               onBulkPay(payments);
-              alert("Pembayaran berhasil diimpor.");
-           }
+              showNotice("success", `${payments.length} pembayaran berhasil diimpor.`);
+            },
+          });
         } else {
-           alert("Tidak ada data pembayaran yang valid.");
+          showNotice("error", "Tidak ada data pembayaran yang valid.");
         }
       } catch (err) {
         console.error("Error reading file", err);
-        alert("Gagal membaca file Excel.");
+        showNotice("error", "Gagal membaca file Excel.");
       }
-      
+
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -435,18 +529,17 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     });
 
     // Sort by payment date descending
-    allPayments.sort((a, b) => new Date(b.payment.date).getTime() - new Date(a.payment.date).getTime());
+    allPayments.sort((a, b) => (parseLocalDate(b.payment.date)?.getTime() ?? 0) - (parseLocalDate(a.payment.date)?.getTime() ?? 0));
 
     let totalNominalFaktur = 0;
     let totalNominalBayar = 0;
 
     allPayments.forEach(({ payment, invoice }) => {
-      const pDate = new Date(payment.date);
       totalNominalFaktur += invoice.totalAmount;
       totalNominalBayar += payment.amount;
       aoa.push([
         counter++,
-        format(pDate, "dd-MMM-yy", { locale: id }),
+        safeFormatDate(payment.date, "dd-MMM-yy", { locale: id }),
         invoice.customerName,
         invoice.invoiceNumber,
         formatRp(invoice.totalAmount),
@@ -513,7 +606,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Riwayat Pembayaran");
-    XLSX.writeFile(wb, `Riwayat_Pembayaran_${format(new Date(), "dd-MMM-yyyy")}.xlsx`);
+    XLSX.writeFile(wb, `Riwayat_Pembayaran_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.xlsx`);
   };
 
   const exportExcel = () => {
@@ -536,26 +629,23 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     filteredInvoices.forEach((inv, index) => {
       const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-      const remaining = inv.totalAmount - totalPaid;
+      const remaining = Math.max(0, inv.totalAmount - totalPaid);
       
       sumNominal += inv.totalAmount;
       sumBayar += totalPaid;
       sumSisa += remaining;
 
-      const invDate = new Date(inv.date);
-      const dueDate = new Date(inv.dueDate);
-      
       aoa.push([
         index + 1,
         inv.customerName,
-        format(invDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
+        safeFormatDate(inv.date, "dd-MMM-yy", { locale: id }).toLowerCase(),
         inv.invoiceNumber,
         formatRp(inv.totalAmount),
         totalPaid > 0 ? formatRp(totalPaid) : "",
         formatRp(remaining),
-        format(dueDate, "dd", { locale: id }),
-        format(dueDate, "MMMM", { locale: id }).toUpperCase(),
-        format(dueDate, "yyyy", { locale: id }),
+        safeFormatDate(inv.dueDate, "dd", { locale: id }),
+        safeFormatDate(inv.dueDate, "MMMM", { locale: id }).toUpperCase(),
+        safeFormatDate(inv.dueDate, "yyyy", { locale: id }),
         inv.status === "PAID" || remaining <= 0 ? "Lunas" : ""
       ]);
     });
@@ -604,9 +694,6 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       border: borderStyle
     };
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
     for (let R = 0; R < aoa.length; ++R) {
       const isHeader = R === 0 || R === 1;
       const isTotal = R === aoa.length - 1;
@@ -618,12 +705,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       if (!isHeader && !isPaid && !isTotal) {
         const inv = filteredInvoices[R - 2];
         if (inv) {
-          const dueDate = new Date(inv.dueDate);
-          dueDate.setHours(0, 0, 0, 0);
-          const diffDays = differenceInDays(dueDate, today);
-          if (diffDays < 0) {
+          const diffDays = diffCalendarDays(inv.dueDate);
+          if (diffDays !== null && diffDays < 0) {
             isOverdue = true;
-          } else if (diffDays <= 3) {
+          } else if (diffDays !== null && diffDays <= 3) {
             isWarning = true;
           }
         }
@@ -687,26 +772,23 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
           customerInvoices.forEach((inv, index) => {
             const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-            const remaining = inv.totalAmount - totalPaid;
+            const remaining = Math.max(0, inv.totalAmount - totalPaid);
             
             custSumNominal += inv.totalAmount;
             custSumBayar += totalPaid;
             custSumSisa += remaining;
 
-            const invDate = new Date(inv.date);
-            const dueDate = new Date(inv.dueDate);
-
             custAoa.push([
               index + 1,
               inv.customerName,
-              format(invDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
+              safeFormatDate(inv.date, "dd-MMM-yy", { locale: id }).toLowerCase(),
               inv.invoiceNumber,
               formatRp(inv.totalAmount),
               totalPaid > 0 ? formatRp(totalPaid) : "",
               formatRp(remaining),
-              format(dueDate, "dd", { locale: id }),
-              format(dueDate, "MMMM", { locale: id }).toUpperCase(),
-              format(dueDate, "yyyy", { locale: id }),
+              safeFormatDate(inv.dueDate, "dd", { locale: id }),
+              safeFormatDate(inv.dueDate, "MMMM", { locale: id }).toUpperCase(),
+              safeFormatDate(inv.dueDate, "yyyy", { locale: id }),
               inv.status === "PAID" || remaining <= 0 ? "Lunas" : ""
             ]);
           });
@@ -727,12 +809,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
             if (!isHeader && !isPaid && !isTotal) {
               const inv = customerInvoices[R - 2];
               if (inv) {
-                const dueDate = new Date(inv.dueDate);
-                dueDate.setHours(0, 0, 0, 0);
-                const diffDays = differenceInDays(dueDate, today);
-                if (diffDays < 0) {
+                const diffDays = diffCalendarDays(inv.dueDate);
+                if (diffDays !== null && diffDays < 0) {
                   isOverdue = true;
-                } else if (diffDays <= 3) {
+                } else if (diffDays !== null && diffDays <= 3) {
                   isWarning = true;
                 }
               }
@@ -788,7 +868,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     const groupedByDate: Record<string, typeof filteredInvoices> = {};
     filteredInvoices.forEach(inv => {
       // Group by due date (Jatuh Tempo)
-      const dayStr = format(new Date(inv.dueDate), "yyyy-MM-dd"); 
+      const parsedDue = parseLocalDate(inv.dueDate);
+      const dayStr = parsedDue ? toLocalISODate(parsedDue) : (inv.dueDate || "Tidak Diketahui");
       if (!groupedByDate[dayStr]) groupedByDate[dayStr] = [];
       groupedByDate[dayStr].push(inv);
     });
@@ -809,34 +890,31 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       let subSisa = 0;
 
       // Sort invoices inside the group by the actual date
-      invs.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      invs.sort((a, b) => (parseLocalDate(a.date)?.getTime() ?? 0) - (parseLocalDate(b.date)?.getTime() ?? 0));
 
       invs.forEach((inv, index) => {
         const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-        const remaining = inv.totalAmount - totalPaid;
+        const remaining = Math.max(0, inv.totalAmount - totalPaid);
         
         subNominal += inv.totalAmount;
         subBayar += totalPaid;
         subSisa += remaining;
         grandTotalFakturDate++;
 
-        const invDate = new Date(inv.date);
-        const dueDate = new Date(inv.dueDate);
-
         dateAoa.push([
           index + 1,
           inv.customerName,
-          format(invDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
+          safeFormatDate(inv.date, "dd-MMM-yy", { locale: id }).toLowerCase(),
           inv.invoiceNumber,
           formatRp(inv.totalAmount),
           totalPaid > 0 ? formatRp(totalPaid) : "",
           formatRp(remaining),
-          format(dueDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
+          safeFormatDate(inv.dueDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
           inv.status === "PAID" || remaining <= 0 ? "Lunas" : ""
         ]);
       });
 
-      const displayDateStr = format(new Date(dayStr), "dd MMMM yyyy", { locale: id }).toUpperCase();
+      const displayDateStr = safeFormatDate(dayStr, "dd MMMM yyyy", { locale: id }, dayStr).toUpperCase();
 
       dateAoa.push([
         "",
@@ -883,12 +961,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
         const invNo = dateAoa[R][3];
         const inv = filteredInvoices.find(i => i.invoiceNumber === invNo);
         if (inv) {
-          const dueDate = new Date(inv.dueDate);
-          dueDate.setHours(0, 0, 0, 0);
-          const diffDays = differenceInDays(dueDate, today);
-          if (diffDays < 0) {
+          const diffDays = diffCalendarDays(inv.dueDate);
+          if (diffDays !== null && diffDays < 0) {
             isOverdue = true;
-          } else if (diffDays <= 3) {
+          } else if (diffDays !== null && diffDays <= 3) {
             isWarning = true;
           }
         }
@@ -964,26 +1040,23 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
       invs.forEach((inv, index) => {
         const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-        const remaining = inv.totalAmount - totalPaid;
+        const remaining = Math.max(0, inv.totalAmount - totalPaid);
         
         subNominal += inv.totalAmount;
         subBayar += totalPaid;
         subSisa += remaining;
 
-        const invDate = new Date(inv.date);
-        const dueDate = new Date(inv.dueDate);
-
         supplierAoa.push([
           index + 1,
           inv.customerName,
-          format(invDate, "dd-MMM-yy", { locale: id }).toLowerCase(),
+          safeFormatDate(inv.date, "dd-MMM-yy", { locale: id }).toLowerCase(),
           inv.invoiceNumber,
           formatRp(inv.totalAmount),
           totalPaid > 0 ? formatRp(totalPaid) : "",
           formatRp(remaining),
-          format(dueDate, "dd", { locale: id }),
-          format(dueDate, "MMMM", { locale: id }).toUpperCase(),
-          format(dueDate, "yyyy", { locale: id }),
+          safeFormatDate(inv.dueDate, "dd", { locale: id }),
+          safeFormatDate(inv.dueDate, "MMMM", { locale: id }).toUpperCase(),
+          safeFormatDate(inv.dueDate, "yyyy", { locale: id }),
           inv.status === "PAID" || remaining <= 0 ? "Lunas" : ""
         ]);
         currentRow++;
@@ -1014,12 +1087,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
         const invNo = supplierAoa[R][3];
         const inv = filteredInvoices.find(i => i.invoiceNumber === invNo);
         if (inv) {
-          const dueDate = new Date(inv.dueDate);
-          dueDate.setHours(0, 0, 0, 0);
-          const diffDays = differenceInDays(dueDate, today);
-          if (diffDays < 0) {
+          const diffDays = diffCalendarDays(inv.dueDate);
+          if (diffDays !== null && diffDays < 0) {
             isOverdue = true;
-          } else if (diffDays <= 3) {
+          } else if (diffDays !== null && diffDays <= 3) {
             isWarning = true;
           }
         }
@@ -1117,7 +1188,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
     doc.text(
-      `Tanggal Cetak: ${format(new Date(), "dd MMM yyyy HH:mm", { locale: id })}`,
+      `Tanggal Cetak: ${safeFormatDate(new Date(), "dd MMM yyyy HH:mm", { locale: id })}`,
       14,
       cursorY + 5.5
     );
@@ -1125,17 +1196,15 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     const body = filteredInvoices.map((inv) => {
       const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-      const remaining = inv.totalAmount - totalPaid;
-      const today = new Date();
-      const dueDate = new Date(inv.dueDate);
-      const diffDays = differenceInDays(dueDate, today);
+      const remaining = Math.max(0, inv.totalAmount - totalPaid);
+      const diffDays = diffCalendarDays(inv.dueDate) ?? 0;
 
-      let umur = diffDays < 0 ? `Lewat ${Math.abs(diffDays)} hari` : `${diffDays} hari lagi`;
+      const umur = diffDays < 0 ? `Lewat ${Math.abs(diffDays)} hari` : `${diffDays} hari lagi`;
 
       return [
         inv.customerName,
         inv.invoiceNumber,
-        format(new Date(inv.dueDate), "dd/MM/yyyy"),
+        safeFormatDate(inv.dueDate, "dd/MM/yyyy"),
         umur,
         formatCurrency(remaining),
       ];
@@ -1165,7 +1234,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     const lines = customerEntries.map(([customerName, customerInvoices]) => {
       const groupTotal = customerInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
       const groupRemaining = customerInvoices.reduce(
-        (sum, inv) => sum + (inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)),
+        (sum, inv) => sum + Math.max(0, inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)),
         0
       );
       const targetAmount = statusFilter === "PAID" ? groupTotal : groupRemaining;
@@ -1182,7 +1251,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `Laporan_Jatuh_Tempo_${format(new Date(), "dd-MMM-yyyy")}.txt`;
+    link.download = `Laporan_Jatuh_Tempo_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.txt`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1331,6 +1400,33 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
         </div>
       </div>
 
+      {notice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+            notice.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {notice.type === "success" ? (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            aria-label="Tutup notifikasi"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {/* Filter Section */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-4">
         {advFilterLocked ? (
@@ -1433,8 +1529,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                   type="button"
                   onClick={() => {
                     const now = new Date();
-                    const start = format(new Date(now.getFullYear(), now.getMonth(), 1), "yyyy-MM-dd");
-                    const end = format(new Date(now.getFullYear(), now.getMonth() + 1, 0), "yyyy-MM-dd");
+                    const start = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 1));
+                    const end = toLocalISODate(new Date(now.getFullYear(), now.getMonth() + 1, 0));
                     setInvoiceStartDate(start);
                     setInvoiceEndDate(end);
                     setCurrentPage(1);
@@ -1446,7 +1542,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                 <button
                   type="button"
                   onClick={() => {
-                    const todayStr = format(new Date(), "yyyy-MM-dd");
+                    const todayStr = getTodayLocalISO();
                     setInvoiceStartDate(todayStr);
                     setInvoiceEndDate(todayStr);
                     setCurrentPage(1);
@@ -1806,22 +1902,22 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
             </span>
             {invoiceStartDate && invoiceEndDate && (
               <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-medium text-[11px]">
-                Faktur: {format(new Date(invoiceStartDate), "dd/MM/yy")} - {format(new Date(invoiceEndDate), "dd/MM/yy")}
+                Faktur: {safeFormatDate(invoiceStartDate, "dd/MM/yy")} - {safeFormatDate(invoiceEndDate, "dd/MM/yy")}
               </span>
             )}
             {invoiceStartDate && !invoiceEndDate && (
               <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-medium text-[11px]">
-                Faktur &ge; {format(new Date(invoiceStartDate), "dd/MM/yy")}
+                Faktur &ge; {safeFormatDate(invoiceStartDate, "dd/MM/yy")}
               </span>
             )}
             {!invoiceStartDate && invoiceEndDate && (
               <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-medium text-[11px]">
-                Faktur &le; {format(new Date(invoiceEndDate), "dd/MM/yy")}
+                Faktur &le; {safeFormatDate(invoiceEndDate, "dd/MM/yy")}
               </span>
             )}
             {startDate && endDate && (
               <span className="bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full font-medium text-[11px]">
-                Jth Tempo: {format(new Date(startDate), "dd/MM/yy")} - {format(new Date(endDate), "dd/MM/yy")}
+                Jth Tempo: {safeFormatDate(startDate, "dd/MM/yy")} - {safeFormatDate(endDate, "dd/MM/yy")}
               </span>
             )}
             {(!isNaN(parsedAmount) || (amountOperator === "RANGE" && !isNaN(parsedMaxAmount))) && (
@@ -1984,11 +2080,14 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
         ) : (
           paginatedGroups.map(([customerName, customerInvoices]) => {
             const groupTotal = customerInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-            const groupRemaining = customerInvoices.reduce((sum, inv) => sum + (inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)), 0);
+            const groupRemaining = customerInvoices.reduce(
+              (sum, inv) => sum + Math.max(0, inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)),
+              0
+            );
             const groupSelectedInvoices = customerInvoices.filter((inv) => selectedIds.has(inv.id));
             const groupSelectedNominal = groupSelectedInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
             const groupSelectedRemaining = groupSelectedInvoices.reduce(
-              (sum, inv) => sum + (inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)),
+              (sum, inv) => sum + Math.max(0, inv.totalAmount - inv.payments.reduce((s, p) => s + p.amount, 0)),
               0
             );
 
@@ -2014,10 +2113,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
               <div className="block md:hidden divide-y divide-gray-100 p-3 space-y-3">
                 {customerInvoices.map((inv) => {
                   const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-                  const remaining = inv.totalAmount - totalPaid;
-                  const today = new Date();
-                  const dueDate = new Date(inv.dueDate);
-                  const diffDays = differenceInDays(dueDate, today);
+                  const remaining = Math.max(0, inv.totalAmount - totalPaid);
+                  const diffDays = diffCalendarDays(inv.dueDate) ?? 0;
                   const isSelected = selectedIds.has(inv.id);
 
                   return (
@@ -2050,7 +2147,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                           </button>
                           <div>
                             <span className="font-extrabold text-gray-900 text-sm block">{inv.invoiceNumber}</span>
-                            <span className="text-[11px] text-gray-500">Tgl: {format(new Date(inv.date), "dd/MM/yyyy")}</span>
+                            <span className="text-[11px] text-gray-500">Tgl: {safeFormatDate(inv.date, "dd/MM/yyyy")}</span>
                           </div>
                         </div>
 
@@ -2156,10 +2253,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                   <tbody className="divide-y divide-gray-100">
                     {customerInvoices.map((inv) => {
                       const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-                      const remaining = inv.totalAmount - totalPaid;
-                      const today = new Date();
-                      const dueDate = new Date(inv.dueDate);
-                      const diffDays = differenceInDays(dueDate, today);
+                      const remaining = Math.max(0, inv.totalAmount - totalPaid);
+                      const diffDays = diffCalendarDays(inv.dueDate) ?? 0;
                       const isSelected = selectedIds.has(inv.id);
 
                       return (
@@ -2184,8 +2279,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                             </button>
                           </td>
                           <td className="px-4 py-3 font-medium text-gray-900">{inv.invoiceNumber}</td>
-                          <td className="px-4 py-3">{format(new Date(inv.date), "dd MMM yyyy", { locale: id })}</td>
-                          <td className="px-4 py-3">{format(new Date(inv.dueDate), "dd MMM yyyy", { locale: id })}</td>
+                          <td className="px-4 py-3">{safeFormatDate(inv.date, "dd MMM yyyy", { locale: id })}</td>
+                          <td className="px-4 py-3">{safeFormatDate(inv.dueDate, "dd MMM yyyy", { locale: id })}</td>
                           <td className="px-4 py-3">
                             <span
                               className={cn(
@@ -2293,6 +2388,56 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
               <X size={15} />
               <span>Batal</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {pendingConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <h4 className="text-base font-bold text-gray-900">{pendingConfirm.title}</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+                aria-label="Tutup dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 leading-relaxed">{pendingConfirm.message}</p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  action();
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-sm font-bold text-white"
+              >
+                {pendingConfirm.confirmLabel}
+              </button>
+            </div>
           </div>
         </div>
       )}

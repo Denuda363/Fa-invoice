@@ -1,6 +1,14 @@
 import React, { useState, useMemo } from "react";
 import { Invoice, Customer } from "../types";
-import { formatCurrency } from "../utils";
+import {
+  formatCurrency,
+  addDaysLocalISO,
+  diffCalendarDays,
+  getTodayLocalISO,
+  parseLocalDate,
+  safeFormatDate,
+  toLocalISODate,
+} from "../utils";
 import {
   Search,
   Edit2,
@@ -15,6 +23,8 @@ import {
   ArrowUpDown,
   RotateCcw,
   CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
   ExternalLink,
   Percent,
   Wallet,
@@ -22,7 +32,6 @@ import {
   Filter,
   Lock,
 } from "lucide-react";
-import { format, differenceInDays } from "date-fns";
 import { id } from "date-fns/locale";
 import * as XLSX from "xlsx-js-style";
 import { CustomerSelect } from "./CustomerSelect";
@@ -104,6 +113,23 @@ export function InvoiceHistory({
   const [editDueDate, setEditDueDate] = useState("");
   const [editTotalAmount, setEditTotalAmount] = useState<number | "">("");
 
+  // Notice & in-app confirmation modal state
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: "danger" | "primary";
+    onConfirm: () => void;
+  } | null>(null);
+
+  const showNotice = (type: "success" | "error", text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
   const formatRp = (num: number) => `Rp${new Intl.NumberFormat("id-ID").format(num)}`;
 
   const isPeriodActive = Boolean(startDate || endDate);
@@ -111,26 +137,25 @@ export function InvoiceHistory({
   // Helper date-in-range checker
   const isDateInRange = (dateStr: string, start?: string, end?: string): boolean => {
     if (!start && !end) return true;
-    if (!dateStr) return false;
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return false;
-      d.setHours(0, 0, 0, 0);
+    const d = parseLocalDate(dateStr);
+    if (!d) return false;
+    const dTime = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-      if (start) {
-        const s = new Date(start);
-        s.setHours(0, 0, 0, 0);
-        if (d < s) return false;
+    if (start) {
+      const s = parseLocalDate(start);
+      if (s) {
+        const sTime = new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime();
+        if (dTime < sTime) return false;
       }
-      if (end) {
-        const e = new Date(end);
-        e.setHours(23, 59, 59, 999);
-        if (d > e) return false;
-      }
-      return true;
-    } catch {
-      return false;
     }
+    if (end) {
+      const e = parseLocalDate(end);
+      if (e) {
+        const eTime = new Date(e.getFullYear(), e.getMonth(), e.getDate(), 23, 59, 59, 999).getTime();
+        if (dTime > eTime) return false;
+      }
+    }
+    return true;
   };
 
   // Date Preset Handlers
@@ -142,7 +167,7 @@ export function InvoiceHistory({
   };
 
   const handlePresetToday = () => {
-    const today = format(new Date(), "yyyy-MM-dd");
+    const today = getTodayLocalISO();
     setStartDate(today);
     setEndDate(today);
     setCurrentPage(1);
@@ -151,8 +176,8 @@ export function InvoiceHistory({
 
   const handlePresetThisMonth = () => {
     const now = new Date();
-    const start = format(new Date(now.getFullYear(), now.getMonth(), 1), "yyyy-MM-dd");
-    const end = format(new Date(now.getFullYear(), now.getMonth() + 1, 0), "yyyy-MM-dd");
+    const start = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 1));
+    const end = toLocalISODate(new Date(now.getFullYear(), now.getMonth() + 1, 0));
     setStartDate(start);
     setEndDate(end);
     setCurrentPage(1);
@@ -161,8 +186,8 @@ export function InvoiceHistory({
 
   const handlePresetLastMonth = () => {
     const now = new Date();
-    const start = format(new Date(now.getFullYear(), now.getMonth() - 1, 1), "yyyy-MM-dd");
-    const end = format(new Date(now.getFullYear(), now.getMonth(), 0), "yyyy-MM-dd");
+    const start = toLocalISODate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    const end = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 0));
     setStartDate(start);
     setEndDate(end);
     setCurrentPage(1);
@@ -206,7 +231,9 @@ export function InvoiceHistory({
         map[key].totalTagihan += inv.totalAmount;
         map[key].invoicesCount += 1;
         map[key].totalPaid += invPaid;
-        if (!map[key].latestInvoiceDate || new Date(inv.date) > new Date(map[key].latestInvoiceDate)) {
+        const invDateMs = parseLocalDate(inv.date)?.getTime() ?? 0;
+        const latestMs = parseLocalDate(map[key].latestInvoiceDate)?.getTime() ?? 0;
+        if (!map[key].latestInvoiceDate || invDateMs > latestMs) {
           map[key].latestInvoiceDate = inv.date;
         }
       }
@@ -275,7 +302,7 @@ export function InvoiceHistory({
 
         return true;
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .sort((a, b) => (parseLocalDate(b.date)?.getTime() ?? 0) - (parseLocalDate(a.date)?.getTime() ?? 0));
   }, [invoices, selectedCustomer, statusFilter, searchTerm, startDate, endDate, dateFilterType]);
 
   const totalPages = pageSize > 0 ? Math.ceil(filteredInvoices.length / pageSize) : 1;
@@ -378,42 +405,69 @@ export function InvoiceHistory({
       );
       return;
     }
-    if (!editInvoiceNumber || !editCustomerName || !editDate || !editDueDate || editTotalAmount === "") {
-      alert("Harap isi semua bidang");
+    const cleanNumber = editInvoiceNumber.trim();
+    const cleanCustomer = editCustomerName.trim();
+    const parsedNum = Number(editTotalAmount);
+
+    if (
+      !cleanNumber ||
+      !cleanCustomer ||
+      !editDate ||
+      !parseLocalDate(editDate) ||
+      !editDueDate ||
+      !parseLocalDate(editDueDate) ||
+      editTotalAmount === "" ||
+      !Number.isFinite(parsedNum) ||
+      parsedNum <= 0
+    ) {
+      showNotice("error", "Harap isi seluruh data faktur dengan benar (nominal harus lebih dari 0).");
       return;
     }
 
-    let finalInvoiceNumber = editInvoiceNumber;
     const duplicate = invoices.find(
-      (inv) => inv.id !== id && inv.invoiceNumber.toLowerCase() === finalInvoiceNumber.toLowerCase()
+      (inv) => inv.id !== id && inv.invoiceNumber.trim().toLowerCase() === cleanNumber.toLowerCase()
     );
     if (duplicate) {
-      const generateNew = window.confirm(
-        `No faktur ${finalInvoiceNumber} sudah digunakan. Buatkan no faktur otomatis yang berbeda?`
-      );
-      if (!generateNew) {
-        return;
-      }
-
-      const existingNumbers = new Set(
-        invoices.map((inv) => (inv.id !== id ? inv.invoiceNumber.toLowerCase() : ""))
-      );
-      let counter = 1;
-      while (existingNumbers.has(finalInvoiceNumber.toLowerCase())) {
-        finalInvoiceNumber = `${editInvoiceNumber}-${counter}`;
-        counter++;
-      }
+      setPendingConfirm({
+        title: "Nomor Faktur Duplikat",
+        message: `No faktur ${cleanNumber} sudah digunakan. Buatkan nomor faktur otomatis yang berbeda?`,
+        confirmLabel: "Ya, Buat Otomatis",
+        variant: "primary",
+        onConfirm: () => {
+          const existingNumbers = new Set(
+            invoices.map((inv) => (inv.id !== id ? inv.invoiceNumber.trim().toLowerCase() : ""))
+          );
+          let finalInvoiceNumber = cleanNumber;
+          let counter = 1;
+          while (existingNumbers.has(finalInvoiceNumber.toLowerCase())) {
+            finalInvoiceNumber = `${cleanNumber}-${counter}`;
+            counter++;
+          }
+          onEdit(
+            id,
+            finalInvoiceNumber,
+            cleanCustomer,
+            editDate,
+            editDueDate,
+            parsedNum
+          );
+          setEditingId(null);
+          showNotice("success", `Faktur berhasil diperbarui dengan nomor ${finalInvoiceNumber}.`);
+        },
+      });
+      return;
     }
 
     onEdit(
       id,
-      finalInvoiceNumber,
-      editCustomerName,
+      cleanNumber,
+      cleanCustomer,
       editDate,
       editDueDate,
-      Number(editTotalAmount)
+      parsedNum
     );
     setEditingId(null);
+    showNotice("success", "Data faktur berhasil diperbarui.");
   };
 
   const handleDelete = (id: string) => {
@@ -423,9 +477,17 @@ export function InvoiceHistory({
       );
       return;
     }
-    if (window.confirm("Apakah Anda yakin ingin menghapus faktur ini?")) {
-      onDelete(id);
-    }
+    const inv = invoices.find((i) => i.id === id);
+    setPendingConfirm({
+      title: "Hapus Faktur",
+      message: `Apakah Anda yakin ingin menghapus faktur${inv ? ` ${inv.invoiceNumber}` : ""}?`,
+      confirmLabel: "Ya, Hapus",
+      variant: "danger",
+      onConfirm: () => {
+        onDelete(id);
+        showNotice("success", "Faktur berhasil dihapus.");
+      },
+    });
   };
 
   const handleViewHistoryClick = (inv: Invoice) => {
@@ -485,8 +547,8 @@ export function InvoiceHistory({
 
     const periodLabel = isPeriodActive
       ? `Rentang ${dateFilterType === "DUE_DATE" ? "Jatuh Tempo" : "Tgl Faktur"}: ${
-          startDate ? format(new Date(startDate), "dd/MM/yyyy") : "Awal"
-        } s/d ${endDate ? format(new Date(endDate), "dd/MM/yyyy") : "Kini"}`
+          startDate ? safeFormatDate(startDate, "dd/MM/yyyy", undefined, "Awal") : "Awal"
+        } s/d ${endDate ? safeFormatDate(endDate, "dd/MM/yyyy", undefined, "Kini") : "Kini"}`
       : "Semua Waktu";
 
     // --- SHEET 1: Daftar Faktur ---
@@ -526,8 +588,8 @@ export function InvoiceHistory({
         invCounter++,
         inv.invoiceNumber,
         inv.customerName,
-        format(new Date(inv.date), "dd-MMM-yy", { locale: id }),
-        format(new Date(inv.dueDate), "dd-MMM-yy", { locale: id }),
+        safeFormatDate(inv.date, "dd-MMM-yy", { locale: id }),
+        safeFormatDate(inv.dueDate, "dd-MMM-yy", { locale: id }),
         formatRp(inv.totalAmount),
         formatRp(invPaid),
         formatRp(Math.max(0, sisa)),
@@ -581,22 +643,36 @@ export function InvoiceHistory({
     XLSX.utils.book_append_sheet(wb, wsInv, "Daftar Faktur");
 
     // --- SHEET 2: Total Tagihan per Konsumen ---
+    const custHeaderRow = isPeriodActive
+      ? [
+          "NO",
+          "NAMA KONSUMEN",
+          "TOTAL TAGIHAN (PERIODE)",
+          "TOTAL SEPANJANG WAKTU",
+          "JUMLAH FAKTUR PERIODE",
+          "TOTAL TERBAYAR",
+          "SISA UTANG",
+          "STATUS",
+          "TGL FAKTUR TERAKHIR",
+          "KONTRIBUSI %",
+        ]
+      : [
+          "NO",
+          "NAMA KONSUMEN",
+          "TOTAL TAGIHAN FAKTUR",
+          "JUMLAH FAKTUR",
+          "TOTAL TERBAYAR",
+          "SISA UTANG",
+          "STATUS",
+          "TGL FAKTUR TERAKHIR",
+          "KONTRIBUSI %",
+        ];
+
     const custAoa: any[][] = [
       ["REKAP TOTAL TAGIHAN FAKTUR TIAP KONSUMEN"],
       [`${periodLabel} | Total Tagihan: ${formatRp(grandTotalTagihanAll)}`],
       [],
-      [
-        "NO",
-        "NAMA KONSUMEN",
-        isPeriodActive ? "TOTAL TAGIHAN (PERIODE)" : "TOTAL TAGIHAN FAKTUR",
-        isPeriodActive ? "TOTAL SEPANJANG WAKTU" : "JUMLAH FAKTUR",
-        isPeriodActive ? "JUMLAH FAKTUR PERIODE" : "TOTAL TERBAYAR",
-        isPeriodActive ? "TOTAL TERBAYAR" : "SISA UTANG",
-        "SISA UTANG",
-        "STATUS",
-        "TGL FAKTUR TERAKHIR",
-        "KONTRIBUSI %",
-      ],
+      custHeaderRow,
     ];
 
     let custCounter = 1;
@@ -614,7 +690,7 @@ export function InvoiceHistory({
       const pct =
         grandTotalTagihanAll > 0 ? ((c.totalTagihan / grandTotalTagihanAll) * 100).toFixed(1) + "%" : "0%";
       const lastDate = c.latestInvoiceDate
-        ? format(new Date(c.latestInvoiceDate), "dd-MMM-yy", { locale: id })
+        ? safeFormatDate(c.latestInvoiceDate, "dd-MMM-yy", { locale: id })
         : "-";
 
       if (isPeriodActive) {
@@ -638,7 +714,6 @@ export function InvoiceHistory({
           c.invoicesCount + " faktur",
           formatRp(c.totalPaid),
           formatRp(c.sisaUtang),
-          formatRp(c.sisaUtang),
           c.sisaUtang <= 0 ? "Lunas" : "Ada Utang",
           lastDate,
           pct,
@@ -646,18 +721,32 @@ export function InvoiceHistory({
       }
     });
 
-    custAoa.push([
-      "",
-      "TOTAL KESELURUHAN",
-      formatRp(sumCustTagihan),
-      isPeriodActive ? formatRp(sumCustAllTime) : filteredInvoices.length + " faktur",
-      isPeriodActive ? filteredInvoices.length + " faktur" : formatRp(sumCustBayar),
-      isPeriodActive ? formatRp(sumCustBayar) : formatRp(sumCustUtang),
-      formatRp(sumCustUtang),
-      "",
-      "",
-      "100%",
-    ]);
+    if (isPeriodActive) {
+      custAoa.push([
+        "",
+        "TOTAL KESELURUHAN",
+        formatRp(sumCustTagihan),
+        formatRp(sumCustAllTime),
+        filteredInvoices.length + " faktur",
+        formatRp(sumCustBayar),
+        formatRp(sumCustUtang),
+        "",
+        "",
+        "100%",
+      ]);
+    } else {
+      custAoa.push([
+        "",
+        "TOTAL KESELURUHAN",
+        formatRp(sumCustTagihan),
+        filteredInvoices.length + " faktur",
+        formatRp(sumCustBayar),
+        formatRp(sumCustUtang),
+        "",
+        "",
+        "100%",
+      ]);
+    }
 
     const wsCust = XLSX.utils.aoa_to_sheet(custAoa);
     const custHeaderIndex = 3;
@@ -672,21 +761,33 @@ export function InvoiceHistory({
         }
       }
     }
-    wsCust["!cols"] = [
-      { wch: 5 },  // NO
-      { wch: 26 }, // NAMA KONSUMEN
-      { wch: 24 }, // TOTAL TAGIHAN
-      { wch: 24 }, // TOTAL ALL TIME / JUMLAH FAKTUR
-      { wch: 20 }, // JUMLAH FAKTUR PERIODE / TOTAL TERBAYAR
-      { wch: 20 }, // TOTAL TERBAYAR / SISA UTANG
-      { wch: 18 }, // SISA UTANG
-      { wch: 14 }, // STATUS
-      { wch: 18 }, // TGL FAKTUR TERAKHIR
-      { wch: 15 }, // KONTRIBUSI %
-    ];
+    wsCust["!cols"] = isPeriodActive
+      ? [
+          { wch: 5 },  // NO
+          { wch: 26 }, // NAMA KONSUMEN
+          { wch: 24 }, // TOTAL TAGIHAN PERIODE
+          { wch: 24 }, // TOTAL SEPANJANG WAKTU
+          { wch: 20 }, // JUMLAH FAKTUR PERIODE
+          { wch: 20 }, // TOTAL TERBAYAR
+          { wch: 18 }, // SISA UTANG
+          { wch: 14 }, // STATUS
+          { wch: 18 }, // TGL FAKTUR TERAKHIR
+          { wch: 15 }, // KONTRIBUSI %
+        ]
+      : [
+          { wch: 5 },  // NO
+          { wch: 26 }, // NAMA KONSUMEN
+          { wch: 24 }, // TOTAL TAGIHAN FAKTUR
+          { wch: 20 }, // JUMLAH FAKTUR
+          { wch: 20 }, // TOTAL TERBAYAR
+          { wch: 18 }, // SISA UTANG
+          { wch: 14 }, // STATUS
+          { wch: 18 }, // TGL FAKTUR TERAKHIR
+          { wch: 15 }, // KONTRIBUSI %
+        ];
     XLSX.utils.book_append_sheet(wb, wsCust, "Total Tagihan per Konsumen");
 
-    const dateName = format(new Date(), "dd-MMM-yyyy");
+    const dateName = safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO());
     XLSX.writeFile(wb, `Riwayat_dan_Total_Tagihan_Faktur_${dateName}.xlsx`);
   };
 
@@ -720,6 +821,33 @@ export function InvoiceHistory({
         </div>
       </div>
 
+      {notice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+            notice.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {notice.type === "success" ? (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            aria-label="Tutup notifikasi"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {/* Top Metric Widgets */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 shadow-2xs">
@@ -736,8 +864,8 @@ export function InvoiceHistory({
             <p className="text-[11px] text-blue-600/80 mt-0.5 truncate">
               {isPeriodActive ? (
                 <span>
-                  Periode {startDate ? format(new Date(startDate), "dd/MM") : "Awal"} -{" "}
-                  {endDate ? format(new Date(endDate), "dd/MM/yy") : "Kini"}
+                  Periode {startDate ? safeFormatDate(startDate, "dd/MM", undefined, "Awal") : "Awal"} -{" "}
+                  {endDate ? safeFormatDate(endDate, "dd/MM/yy", undefined, "Kini") : "Kini"}
                 </span>
               ) : (
                 <span>Dari {summaryMetrics.totalInvoices} faktur tercatat</span>
@@ -851,8 +979,8 @@ export function InvoiceHistory({
               <Calendar size={13} className="text-amber-600" />
               <span>
                 {dateFilterType === "DUE_DATE" ? "Jatuh Tempo" : "Tgl Faktur"}:{" "}
-                {startDate ? format(new Date(startDate), "dd/MM/yy") : "Awal"} -{" "}
-                {endDate ? format(new Date(endDate), "dd/MM/yy") : "Kini"}
+                {startDate ? safeFormatDate(startDate, "dd/MM/yy", undefined, "Awal") : "Awal"} -{" "}
+                {endDate ? safeFormatDate(endDate, "dd/MM/yy", undefined, "Kini") : "Kini"}
               </span>
               <button
                 onClick={handlePresetAll}
@@ -1106,7 +1234,7 @@ export function InvoiceHistory({
             ) : (
               paginatedInvoices.map((inv) => {
                 const isEditing = editingId === inv.id;
-                const diffDays = differenceInDays(new Date(inv.dueDate), new Date());
+                const diffDays = diffCalendarDays(inv.dueDate) ?? 0;
                 const isOverdue = diffDays < 0 && inv.status !== "PAID";
                 const custTagihan = getCustomerTotalTagihan(inv.customerName);
                 const custCount = getCustomerInvoicesCount(inv.customerName);
@@ -1163,9 +1291,7 @@ export function InvoiceHistory({
                               const newDate = e.target.value;
                               setEditDate(newDate);
                               if (newDate) {
-                                const d = new Date(newDate);
-                                d.setDate(d.getDate() + 30);
-                                setEditDueDate(format(d, "yyyy-MM-dd"));
+                                setEditDueDate(addDaysLocalISO(newDate, 30));
                               }
                             }}
                             className="w-full rounded-lg border border-gray-300 p-2 text-sm outline-none focus:border-blue-500"
@@ -1247,9 +1373,9 @@ export function InvoiceHistory({
 
                     <div className="flex items-center justify-between text-xs text-gray-500 pt-1 border-t border-gray-100">
                       <div>
-                        <span>Tgl: {format(new Date(inv.date), "dd/MM/yyyy")}</span>
+                        <span>Tgl: {safeFormatDate(inv.date, "dd/MM/yyyy")}</span>
                         <span className="mx-1.5">·</span>
-                        <span>JT: {format(new Date(inv.dueDate), "dd/MM/yyyy")}</span>
+                        <span>JT: {safeFormatDate(inv.dueDate, "dd/MM/yyyy")}</span>
                       </div>
                       <div className="font-extrabold text-gray-900 text-sm">
                         {formatCurrency(inv.totalAmount)}
@@ -1353,9 +1479,7 @@ export function InvoiceHistory({
                                     const newDate = e.target.value;
                                     setEditDate(newDate);
                                     if (newDate) {
-                                      const d = new Date(newDate);
-                                      d.setDate(d.getDate() + 30);
-                                      setEditDueDate(format(d, "yyyy-MM-dd"));
+                                      setEditDueDate(addDaysLocalISO(newDate, 30));
                                     }
                                   }}
                                   className="w-full rounded border border-gray-300 px-2 py-1 text-sm outline-none focus:border-blue-500"
@@ -1446,17 +1570,19 @@ export function InvoiceHistory({
                               <td className="px-4 py-3 text-gray-700">
                                 <div className="flex items-center gap-1.5">
                                   <Calendar size={13} className="text-gray-400" />
-                                  <span>{format(new Date(inv.date), "dd MMM yyyy", { locale: id })}</span>
+                                  <span>{safeFormatDate(inv.date, "dd MMM yyyy", { locale: id })}</span>
                                 </div>
                               </td>
                               <td className="px-4 py-3">
-                                <div className="text-gray-900">{format(new Date(inv.dueDate), "dd MMM yyyy", { locale: id })}</div>
-                                {differenceInDays(new Date(inv.dueDate), new Date()) < 0 &&
-                                  inv.status !== "PAID" && (
+                                <div className="text-gray-900">{safeFormatDate(inv.dueDate, "dd MMM yyyy", { locale: id })}</div>
+                                {(() => {
+                                  const dDays = diffCalendarDays(inv.dueDate) ?? 0;
+                                  return dDays < 0 && inv.status !== "PAID" ? (
                                     <span className="text-xs text-red-600 font-semibold">
-                                      Lewat {Math.abs(differenceInDays(new Date(inv.dueDate), new Date()))} hari
+                                      Lewat {Math.abs(dDays)} hari
                                     </span>
-                                  )}
+                                  ) : null;
+                                })()}
                               </td>
                               <td className="px-4 py-3 font-bold text-gray-900 text-base">
                                 {formatCurrency(inv.totalAmount)}
@@ -1736,8 +1862,8 @@ export function InvoiceHistory({
                   Menampilkan total tagihan faktur dalam rentang{" "}
                   <strong>{dateFilterType === "DUE_DATE" ? "Jatuh Tempo" : "Tanggal Faktur"}</strong>:{" "}
                   <strong>
-                    {startDate ? format(new Date(startDate), "dd MMMM yyyy", { locale: id }) : "Awal"} s/d{" "}
-                    {endDate ? format(new Date(endDate), "dd MMMM yyyy", { locale: id }) : "Sekarang"}
+                    {startDate ? safeFormatDate(startDate, "dd MMMM yyyy", { locale: id }, "Awal") : "Awal"} s/d{" "}
+                    {endDate ? safeFormatDate(endDate, "dd MMMM yyyy", { locale: id }, "Sekarang") : "Sekarang"}
                   </strong>
                   . Akumulasi tagihan: <strong>{formatRp(grandTotalTagihanAll)}</strong> dari{" "}
                   <strong>{customersWithInvoicesCount} konsumen</strong>.
@@ -1840,7 +1966,7 @@ export function InvoiceHistory({
                     <div className="flex items-center justify-between pt-2 border-t border-gray-100">
                       <span className="text-[10px] text-gray-400">
                         {c.latestInvoiceDate
-                          ? `Faktur terakhir: ${format(new Date(c.latestInvoiceDate), "dd/MM/yyyy")}`
+                          ? `Faktur terakhir: ${safeFormatDate(c.latestInvoiceDate, "dd/MM/yyyy")}`
                           : "Belum ada faktur di rentang ini"}
                       </span>
                       <button
@@ -1949,7 +2075,7 @@ export function InvoiceHistory({
                             {c.latestInvoiceDate ? (
                               <div className="flex items-center gap-1.5">
                                 <Calendar size={13} className="text-gray-400" />
-                                <span>{format(new Date(c.latestInvoiceDate), "dd MMM yyyy", { locale: id })}</span>
+                                <span>{safeFormatDate(c.latestInvoiceDate, "dd MMM yyyy", { locale: id })}</span>
                               </div>
                             ) : (
                               <span className="text-gray-400 italic">Tidak ada transaksi</span>
@@ -1999,6 +2125,66 @@ export function InvoiceHistory({
           />
         </div>
         )
+      )}
+
+      {pendingConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    pendingConfirm.variant === "danger"
+                      ? "bg-rose-100 text-rose-600"
+                      : "bg-blue-100 text-blue-600"
+                  }`}
+                >
+                  <AlertTriangle size={20} />
+                </div>
+                <h4 className="text-base font-bold text-gray-900">{pendingConfirm.title}</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+                aria-label="Tutup dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 leading-relaxed">{pendingConfirm.message}</p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  action();
+                }}
+                className={`px-4 py-2 rounded-xl text-sm font-bold text-white ${
+                  pendingConfirm.variant === "danger"
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-blue-600 hover:bg-blue-700"
+                }`}
+              >
+                {pendingConfirm.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

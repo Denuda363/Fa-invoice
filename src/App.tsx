@@ -16,6 +16,7 @@ import { CompanyLogo } from "./components/CompanyLogo";
 import { LiveClockWidget } from "./components/LiveClockWidget";
 import { AppLockScreen, FeatureLockedView } from "./components/AppLockScreen";
 import { AppLoginScreen } from "./components/AppLoginScreen";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import {
   LicenseHeaderPill,
   LicenseSidebarWidget,
@@ -743,7 +744,7 @@ function AppContent() {
       {/* Modals */}
       {paymentInvoice && (
         <PaymentModal
-          invoice={paymentInvoice}
+          invoice={store.invoices.find((i) => i.id === paymentInvoice.id) || null}
           onClose={() => setPaymentInvoice(null)}
           onSave={store.addPayment}
         />
@@ -848,7 +849,9 @@ export default function App() {
           <NavbarProvider>
             <ClockProvider>
               <NotificationProvider>
-                <AppContent />
+                <ErrorBoundary>
+                  <AppContent />
+                </ErrorBoundary>
               </NotificationProvider>
             </ClockProvider>
           </NavbarProvider>

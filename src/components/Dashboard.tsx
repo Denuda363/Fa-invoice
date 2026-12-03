@@ -1,8 +1,8 @@
 import React from "react";
 import { Invoice } from "../types";
-import { formatCurrency } from "../utils";
+import { diffCalendarDays, formatCurrency, parseLocalDate, safeFormatDate } from "../utils";
 import { TrendingUp, AlertCircle, CheckCircle2, DollarSign, Lock } from "lucide-react";
-import { format, isSameMonth, differenceInDays } from "date-fns";
+import { format, isSameMonth } from "date-fns";
 import { id } from "date-fns/locale";
 import { motion } from "motion/react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
@@ -27,13 +27,12 @@ export function Dashboard({ invoices }: DashboardProps) {
 
   invoices.forEach(inv => {
     const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-    const remaining = inv.totalAmount - totalPaid;
-    const dueDate = new Date(inv.dueDate);
-    const diffDays = differenceInDays(dueDate, today);
+    const remaining = Math.max(0, inv.totalAmount - totalPaid);
+    const diffDays = diffCalendarDays(inv.dueDate);
 
-    if (inv.status !== "PAID") {
+    if (inv.status !== "PAID" && remaining > 0) {
       totalPiutang += remaining;
-      if (diffDays < 0) {
+      if (diffDays !== null && diffDays < 0) {
         piutangJatuhTempo += remaining;
         fakturJatuhTempoCount++;
       }
@@ -41,7 +40,8 @@ export function Dashboard({ invoices }: DashboardProps) {
     
     // Calculate payments made this month
     inv.payments.forEach(p => {
-      if (isSameMonth(new Date(p.date), today)) {
+      const pDate = parseLocalDate(p.date);
+      if (pDate && isSameMonth(pDate, today)) {
         totalLunas += p.amount;
       }
     });
@@ -56,16 +56,14 @@ export function Dashboard({ invoices }: DashboardProps) {
   }
 
   invoices.forEach(inv => {
-    const invDate = new Date(inv.date);
-    const invMonth = format(invDate, "MMM yyyy", { locale: id });
-    if (chartDataMap[invMonth]) {
+    const invMonth = safeFormatDate(inv.date, "MMM yyyy", { locale: id }, "");
+    if (invMonth && chartDataMap[invMonth]) {
       chartDataMap[invMonth].tagihan += inv.totalAmount;
     }
 
     inv.payments.forEach(p => {
-      const pDate = new Date(p.date);
-      const pMonth = format(pDate, "MMM yyyy", { locale: id });
-      if (chartDataMap[pMonth]) {
+      const pMonth = safeFormatDate(p.date, "MMM yyyy", { locale: id }, "");
+      if (pMonth && chartDataMap[pMonth]) {
         chartDataMap[pMonth].pemasukan += p.amount;
       }
     });

@@ -19,12 +19,18 @@ import {
   Percent,
   RotateCcw,
   Lock,
+  AlertTriangle,
 } from "lucide-react";
-import { format } from "date-fns";
 import { id } from "date-fns/locale";
 import * as XLSX from "xlsx-js-style";
 import { Pagination } from "./Pagination";
-import { formatCurrency } from "../utils";
+import {
+  formatCurrency,
+  getTodayLocalISO,
+  parseLocalDate,
+  safeFormatDate,
+  toLocalISODate,
+} from "../utils";
 import { useLicense } from "../context/LicenseContext";
 import { FeatureLockedView } from "./AppLockScreen";
 
@@ -78,6 +84,21 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   const [editDate, setEditDate] = useState("");
   const [editAmount, setEditAmount] = useState<number | "">("");
 
+  // Notice & delete confirmation modal state
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    invoiceId: string;
+    paymentId: string;
+    invoiceNumber?: string;
+  } | null>(null);
+
+  const showNotice = (type: "success" | "error", text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
   const formatRp = (num: number) => `Rp${new Intl.NumberFormat("id-ID").format(num)}`;
 
   const isPeriodActive = Boolean(startDate || endDate);
@@ -85,26 +106,25 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   // Helper date-in-range checker
   const isDateInRange = (dateStr: string, start?: string, end?: string): boolean => {
     if (!start && !end) return true;
-    if (!dateStr) return false;
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return false;
-      d.setHours(0, 0, 0, 0);
+    const d = parseLocalDate(dateStr);
+    if (!d) return false;
+    const dTime = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-      if (start) {
-        const s = new Date(start);
-        s.setHours(0, 0, 0, 0);
-        if (d < s) return false;
+    if (start) {
+      const s = parseLocalDate(start);
+      if (s) {
+        const sTime = new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime();
+        if (dTime < sTime) return false;
       }
-      if (end) {
-        const e = new Date(end);
-        e.setHours(23, 59, 59, 999);
-        if (d > e) return false;
-      }
-      return true;
-    } catch {
-      return false;
     }
+    if (end) {
+      const e = parseLocalDate(end);
+      if (e) {
+        const eTime = new Date(e.getFullYear(), e.getMonth(), e.getDate(), 23, 59, 59, 999).getTime();
+        if (dTime > eTime) return false;
+      }
+    }
+    return true;
   };
 
   // Date Preset Handlers
@@ -116,7 +136,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   };
 
   const handlePresetToday = () => {
-    const today = format(new Date(), "yyyy-MM-dd");
+    const today = getTodayLocalISO();
     setStartDate(today);
     setEndDate(today);
     setCurrentPage(1);
@@ -125,8 +145,8 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   const handlePresetThisMonth = () => {
     const now = new Date();
-    const start = format(new Date(now.getFullYear(), now.getMonth(), 1), "yyyy-MM-dd");
-    const end = format(new Date(now.getFullYear(), now.getMonth() + 1, 0), "yyyy-MM-dd");
+    const start = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 1));
+    const end = toLocalISODate(new Date(now.getFullYear(), now.getMonth() + 1, 0));
     setStartDate(start);
     setEndDate(end);
     setCurrentPage(1);
@@ -135,8 +155,8 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   const handlePresetLastMonth = () => {
     const now = new Date();
-    const start = format(new Date(now.getFullYear(), now.getMonth() - 1, 1), "yyyy-MM-dd");
-    const end = format(new Date(now.getFullYear(), now.getMonth(), 0), "yyyy-MM-dd");
+    const start = toLocalISODate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    const end = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 0));
     setStartDate(start);
     setEndDate(end);
     setCurrentPage(1);
@@ -150,7 +170,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
         payment: p,
         invoice: inv
       }))
-    ).sort((a, b) => new Date(b.payment.date).getTime() - new Date(a.payment.date).getTime());
+    ).sort((a, b) => (parseLocalDate(b.payment.date)?.getTime() ?? 0) - (parseLocalDate(a.payment.date)?.getTime() ?? 0));
   }, [invoices]);
 
   // 2. Comprehensive aggregated payment statistics per customer, respecting selected date range
@@ -188,7 +208,9 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
         if (isDateInRange(p.date, startDate, endDate)) {
           map[key].totalPaid += p.amount;
           map[key].paymentCount += 1;
-          if (!map[key].lastPaymentDate || new Date(p.date) > new Date(map[key].lastPaymentDate)) {
+          const pTime = parseLocalDate(p.date)?.getTime() ?? 0;
+          const lastTime = parseLocalDate(map[key].lastPaymentDate)?.getTime() ?? 0;
+          if (!map[key].lastPaymentDate || pTime > lastTime) {
             map[key].lastPaymentDate = p.date;
           }
         }
@@ -335,12 +357,30 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       );
       return;
     }
-    if (!editDate || editAmount === "") {
-      alert("Tanggal dan nominal bayar harus diisi.");
+    const numAmount = Number(editAmount);
+    if (!editDate || !parseLocalDate(editDate) || editAmount === "" || !Number.isFinite(numAmount) || numAmount <= 0) {
+      showNotice("error", "Tanggal bayar harus valid dan nominal bayar harus lebih dari 0.");
       return;
     }
-    onEditPayment(invoiceId, paymentId, Number(editAmount), editDate);
+
+    const targetInv = invoices.find((inv) => inv.id === invoiceId);
+    if (targetInv) {
+      const otherPaid = targetInv.payments
+        .filter((p) => p.id !== paymentId)
+        .reduce((sum, p) => sum + p.amount, 0);
+      const maxAllowed = Math.max(0, targetInv.totalAmount - otherPaid);
+      if (numAmount > maxAllowed) {
+        showNotice(
+          "error",
+          `Nominal pembayaran (${formatRp(numAmount)}) melebihi sisa maksimal faktur (${formatRp(maxAllowed)}).`
+        );
+        return;
+      }
+    }
+
+    onEditPayment(invoiceId, paymentId, numAmount, editDate);
     setEditingPaymentId(null);
+    showNotice("success", "Transaksi pembayaran berhasil diperbarui.");
   };
 
   const handleDelete = (invoiceId: string, paymentId: string) => {
@@ -350,9 +390,12 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       );
       return;
     }
-    if (window.confirm("Apakah Anda yakin ingin menghapus pembayaran ini?")) {
-      onDeletePayment(invoiceId, paymentId);
-    }
+    const inv = invoices.find((i) => i.id === invoiceId);
+    setPendingDelete({
+      invoiceId,
+      paymentId,
+      invoiceNumber: inv?.invoiceNumber,
+    });
   };
 
   // Switch to Transactions Tab specifically filtered by a customer
@@ -401,7 +444,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
     };
 
     const periodLabel = isPeriodActive
-      ? `Periode: ${startDate ? format(new Date(startDate), "dd/MM/yyyy") : "Awal"} s/d ${endDate ? format(new Date(endDate), "dd/MM/yyyy") : "Kini"}`
+      ? `Periode: ${startDate ? safeFormatDate(startDate, "dd/MM/yyyy", undefined, "Awal") : "Awal"} s/d ${endDate ? safeFormatDate(endDate, "dd/MM/yyyy", undefined, "Kini") : "Kini"}`
       : "Semua Waktu";
 
     // --- SHEET 1: Riwayat Transaksi ---
@@ -417,7 +460,6 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
     let totalNominalBayar = 0;
 
     filteredPayments.forEach(({ payment, invoice }) => {
-      const pDate = new Date(payment.date);
       const totalPaid = invoice.payments.reduce((sum, p) => sum + p.amount, 0);
       const sisa = invoice.totalAmount - totalPaid;
       const cStat = customerPaymentStats[invoice.customerName.toLowerCase().trim()];
@@ -427,7 +469,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       
       txAoa.push([
         txCounter++,
-        format(pDate, "dd-MMM-yy", { locale: id }),
+        safeFormatDate(payment.date, "dd-MMM-yy", { locale: id }),
         invoice.customerName,
         invoice.invoiceNumber,
         formatRp(invoice.totalAmount),
@@ -477,22 +519,36 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
     XLSX.utils.book_append_sheet(wb, wsTx, "Riwayat Transaksi");
 
     // --- SHEET 2: Total per Konsumen ---
+    const custHeaderRow = isPeriodActive
+      ? [
+          "NO",
+          "NAMA KONSUMEN",
+          "TOTAL BAYAR (PERIODE)",
+          "TOTAL SEPANJANG WAKTU",
+          "TRANSAKSI PERIODE",
+          "TOTAL TAGIHAN",
+          "SISA UTANG",
+          "STATUS",
+          "TGL BAYAR TERAKHIR",
+          "KONTRIBUSI %",
+        ]
+      : [
+          "NO",
+          "NAMA KONSUMEN",
+          "TOTAL PEMBAYARAN",
+          "JUMLAH TRANSAKSI",
+          "TOTAL TAGIHAN FAKTUR",
+          "SISA UTANG",
+          "STATUS",
+          "TGL BAYAR TERAKHIR",
+          "KONTRIBUSI %",
+        ];
+
     const custAoa: any[][] = [
       ["REKAP TOTAL PEMBAYARAN SETIAP KONSUMEN"],
       [`${periodLabel} | Total Setoran Periode: ${formatRp(grandTotalPaidAll)}`],
       [],
-      [
-        "NO",
-        "NAMA KONSUMEN",
-        isPeriodActive ? "TOTAL BAYAR (PERIODE)" : "TOTAL PEMBAYARAN",
-        isPeriodActive ? "TOTAL SEPANJANG WAKTU" : "JUMLAH TRANSAKSI",
-        isPeriodActive ? "TRANSAKSI PERIODE" : "TOTAL TAGIHAN FAKTUR",
-        isPeriodActive ? "TOTAL TAGIHAN" : "SISA UTANG",
-        "SISA UTANG",
-        "STATUS",
-        "TGL BAYAR TERAKHIR",
-        "KONTRIBUSI %"
-      ],
+      custHeaderRow,
     ];
 
     let custCounter = 1;
@@ -508,7 +564,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       sumCustUtang += c.sisaUtang;
 
       const pct = grandTotalPaidAll > 0 ? ((c.totalPaid / grandTotalPaidAll) * 100).toFixed(1) + "%" : "0%";
-      const lastDate = c.lastPaymentDate ? format(new Date(c.lastPaymentDate), "dd-MMM-yy", { locale: id }) : "-";
+      const lastDate = c.lastPaymentDate ? safeFormatDate(c.lastPaymentDate, "dd-MMM-yy", { locale: id }) : "-";
       
       if (isPeriodActive) {
         custAoa.push([
@@ -531,7 +587,6 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
           c.paymentCount + " kali",
           formatRp(c.totalTagihan),
           formatRp(c.sisaUtang),
-          formatRp(c.sisaUtang),
           c.sisaUtang <= 0 ? "Lunas" : "Ada Utang",
           lastDate,
           pct
@@ -539,18 +594,32 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       }
     });
 
-    custAoa.push([
-      "",
-      "TOTAL KESELURUHAN",
-      formatRp(sumCustBayar),
-      isPeriodActive ? formatRp(sumCustAllTime) : filteredPayments.length + " kali",
-      isPeriodActive ? filteredPayments.length + " kali" : formatRp(sumCustTagihan),
-      isPeriodActive ? formatRp(sumCustTagihan) : formatRp(sumCustUtang),
-      formatRp(sumCustUtang),
-      "",
-      "",
-      "100%"
-    ]);
+    if (isPeriodActive) {
+      custAoa.push([
+        "",
+        "TOTAL KESELURUHAN",
+        formatRp(sumCustBayar),
+        formatRp(sumCustAllTime),
+        filteredPayments.length + " kali",
+        formatRp(sumCustTagihan),
+        formatRp(sumCustUtang),
+        "",
+        "",
+        "100%"
+      ]);
+    } else {
+      custAoa.push([
+        "",
+        "TOTAL KESELURUHAN",
+        formatRp(sumCustBayar),
+        filteredPayments.length + " kali",
+        formatRp(sumCustTagihan),
+        formatRp(sumCustUtang),
+        "",
+        "",
+        "100%"
+      ]);
+    }
 
     const wsCust = XLSX.utils.aoa_to_sheet(custAoa);
     const custHeaderIndex = 3;
@@ -565,21 +634,33 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
         }
       }
     }
-    wsCust["!cols"] = [
-      { wch: 5 },  // NO
-      { wch: 26 }, // NAMA KONSUMEN
-      { wch: 22 }, // TOTAL PEMBAYARAN
-      { wch: 22 }, // TOTAL ALL TIME / TRANSAKSI
-      { wch: 18 }, // TRANSAKSI PERIODE / TOTAL TAGIHAN
-      { wch: 18 }, // TOTAL TAGIHAN / SISA UTANG
-      { wch: 16 }, // SISA UTANG
-      { wch: 14 }, // STATUS
-      { wch: 18 }, // TGL BAYAR TERAKHIR
-      { wch: 15 }, // KONTRIBUSI %
-    ];
+    wsCust["!cols"] = isPeriodActive
+      ? [
+          { wch: 5 },  // NO
+          { wch: 26 }, // NAMA KONSUMEN
+          { wch: 22 }, // TOTAL BAYAR PERIODE
+          { wch: 22 }, // TOTAL SEPANJANG WAKTU
+          { wch: 18 }, // TRANSAKSI PERIODE
+          { wch: 18 }, // TOTAL TAGIHAN
+          { wch: 16 }, // SISA UTANG
+          { wch: 14 }, // STATUS
+          { wch: 18 }, // TGL BAYAR TERAKHIR
+          { wch: 15 }, // KONTRIBUSI %
+        ]
+      : [
+          { wch: 5 },  // NO
+          { wch: 26 }, // NAMA KONSUMEN
+          { wch: 22 }, // TOTAL PEMBAYARAN
+          { wch: 18 }, // JUMLAH TRANSAKSI
+          { wch: 18 }, // TOTAL TAGIHAN FAKTUR
+          { wch: 16 }, // SISA UTANG
+          { wch: 14 }, // STATUS
+          { wch: 18 }, // TGL BAYAR TERAKHIR
+          { wch: 15 }, // KONTRIBUSI %
+        ];
     XLSX.utils.book_append_sheet(wb, wsCust, "Total per Konsumen");
 
-    const dateName = format(new Date(), "dd-MMM-yyyy");
+    const dateName = safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO());
     XLSX.writeFile(wb, `Riwayat_dan_Total_Pembayaran_${dateName}.xlsx`);
   };
 
@@ -624,6 +705,33 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
         </div>
       </div>
 
+      {notice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+            notice.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {notice.type === "success" ? (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            aria-label="Tutup notifikasi"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {/* Top Summary Widgets (Reactive to date range) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-2xs">
@@ -640,7 +748,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
             <p className="text-[11px] text-emerald-600/80 mt-0.5 truncate">
               {isPeriodActive ? (
                 <span>
-                  Periode {startDate ? format(new Date(startDate), "dd/MM") : "Awal"} - {endDate ? format(new Date(endDate), "dd/MM/yy") : "Kini"}
+                  Periode {startDate ? safeFormatDate(startDate, "dd/MM", undefined, "Awal") : "Awal"} - {endDate ? safeFormatDate(endDate, "dd/MM/yy", undefined, "Kini") : "Kini"}
                 </span>
               ) : (
                 <span>Dari {summaryMetrics.totalTransactions} transaksi masuk</span>
@@ -753,7 +861,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
             <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-amber-800 px-3 py-1.5 rounded-xl text-xs font-semibold">
               <Calendar size={13} className="text-amber-600" />
               <span>
-                Periode: {startDate ? format(new Date(startDate), "dd/MM/yy") : "Awal"} - {endDate ? format(new Date(endDate), "dd/MM/yy") : "Kini"}
+                Periode: {startDate ? safeFormatDate(startDate, "dd/MM/yy", undefined, "Awal") : "Awal"} - {endDate ? safeFormatDate(endDate, "dd/MM/yy", undefined, "Kini") : "Kini"}
               </span>
               <button
                 onClick={handlePresetAll}
@@ -972,7 +1080,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                       <div>
                         <div className="flex items-center gap-1.5 text-xs text-gray-500 font-medium">
                           <Calendar size={13} className="text-gray-400" />
-                          <span>{format(new Date(payment.date), "dd MMMM yyyy", { locale: id })}</span>
+                          <span>{safeFormatDate(payment.date, "dd MMMM yyyy", { locale: id })}</span>
                         </div>
                         <h4 className="font-bold text-gray-900 text-sm mt-0.5">{invoice.customerName}</h4>
                         
@@ -1156,7 +1264,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                           <td className="px-6 py-4">
                             <div className="flex items-center gap-2 text-gray-900 font-medium">
                               <Calendar size={15} className="text-gray-400" />
-                              {format(new Date(payment.date), "dd MMM yyyy", { locale: id })}
+                              {safeFormatDate(payment.date, "dd MMM yyyy", { locale: id })}
                             </div>
                           </td>
                           <td className="px-6 py-4">
@@ -1428,8 +1536,8 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                 <span>
                   Menampilkan total pembayaran dalam rentang:{" "}
                   <strong>
-                    {startDate ? format(new Date(startDate), "dd MMMM yyyy", { locale: id }) : "Awal"} s/d{" "}
-                    {endDate ? format(new Date(endDate), "dd MMMM yyyy", { locale: id }) : "Sekarang"}
+                    {startDate ? safeFormatDate(startDate, "dd MMMM yyyy", { locale: id }, "Awal") : "Awal"} s/d{" "}
+                    {endDate ? safeFormatDate(endDate, "dd MMMM yyyy", { locale: id }, "Sekarang") : "Sekarang"}
                   </strong>
                   . Terdapat <strong>{payingCustomersCount} konsumen</strong> yang menyetor total{" "}
                   <strong>{formatRp(grandTotalPaidAll)}</strong>.
@@ -1532,7 +1640,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                     <div className="flex items-center justify-between pt-2 border-t border-gray-100">
                       <span className="text-[10px] text-gray-400">
                         {c.lastPaymentDate
-                          ? `Terakhir bayar: ${format(new Date(c.lastPaymentDate), "dd/MM/yyyy")}`
+                          ? `Terakhir bayar: ${safeFormatDate(c.lastPaymentDate, "dd/MM/yyyy")}`
                           : "Belum ada transaksi di rentang ini"}
                       </span>
                       <button
@@ -1639,7 +1747,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                             {c.lastPaymentDate ? (
                               <div className="flex items-center gap-1.5">
                                 <Calendar size={13} className="text-gray-400" />
-                                <span>{format(new Date(c.lastPaymentDate), "dd MMM yyyy", { locale: id })}</span>
+                                <span>{safeFormatDate(c.lastPaymentDate, "dd MMM yyyy", { locale: id })}</span>
                               </div>
                             ) : (
                               <span className="text-gray-400 italic">Tidak ada transaksi</span>
@@ -1689,6 +1797,63 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
           />
         </div>
         )
+      )}
+
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingDelete(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <h4 className="text-base font-bold text-gray-900">Hapus Pembayaran</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+                aria-label="Tutup dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 leading-relaxed">
+              Apakah Anda yakin ingin menghapus transaksi pembayaran
+              {pendingDelete.invoiceNumber ? (
+                <> untuk faktur <strong className="text-gray-900">{pendingDelete.invoiceNumber}</strong></>
+              ) : null}
+              ?
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingDelete;
+                  setPendingDelete(null);
+                  onDeletePayment(target.invoiceId, target.paymentId);
+                  showNotice("success", "Transaksi pembayaran berhasil dihapus.");
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-sm font-bold text-white"
+              >
+                Ya, Hapus
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

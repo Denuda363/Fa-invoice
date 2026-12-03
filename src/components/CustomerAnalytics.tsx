@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { Customer, Invoice } from "../types";
-import { formatCurrency } from "../utils";
+import { formatCurrency, parseLocalDate } from "../utils";
 import {
   TrendingUp,
   TrendingDown,
@@ -33,7 +33,7 @@ import {
   Tooltip,
   Legend,
 } from "recharts";
-import { format, subMonths, startOfMonth, parseISO } from "date-fns";
+import { format, subMonths } from "date-fns";
 import { id } from "date-fns/locale";
 
 interface CustomerAnalyticsProps {
@@ -107,12 +107,10 @@ export function CustomerAnalytics({
     if (trimmed.length >= 7 && /^\d{4}-\d{2}/.test(trimmed)) {
       return trimmed.slice(0, 7);
     }
-    try {
-      const d = parseISO(trimmed);
-      if (!isNaN(d.getTime())) {
-        return format(d, "yyyy-MM");
-      }
-    } catch {}
+    const d = parseLocalDate(trimmed);
+    if (d) {
+      return format(d, "yyyy-MM");
+    }
     return "";
   };
 

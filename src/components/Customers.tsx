@@ -35,7 +35,7 @@ interface CustomersProps {
   onAddBulk?: (customers: Omit<Customer, "id">[]) => void;
   onUpdate: (id: string, name: string, phone?: string, address?: string, exportSeparateSheet?: boolean) => void;
   onDelete: (id: string) => void;
-  onSyncFromInvoices?: () => void;
+  onSyncFromInvoices?: () => number | void;
 }
 
 export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate, onDelete, onSyncFromInvoices }: CustomersProps) {
@@ -56,7 +56,16 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [formData, setFormData] = useState({ name: "", phone: "", address: "", exportSeparateSheet: false });
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingDeleteCustomer, setPendingDeleteCustomer] = useState<Customer | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const showNotice = (type: "success" | "error", text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
 
   // Compute total utang and pembayaran per customer
   const customerDebtStats = useMemo(() => {
@@ -227,16 +236,14 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
     setIsModalOpen(true);
   };
 
-  const handleDeleteCustomer = (id: string) => {
+  const handleDeleteCustomer = (customer: Customer) => {
     if (deleteLocked) {
       openLicenseModal(
         "Fitur Hapus Data Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
       );
       return;
     }
-    if (window.confirm("Apakah Anda yakin ingin menghapus konsumen ini?")) {
-      onDelete(id);
-    }
+    setPendingDeleteCustomer(customer);
   };
 
   const closeModal = () => {
@@ -325,18 +332,18 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
         if (newCustomers.length > 0) {
           if (onAddBulk) {
             onAddBulk(newCustomers);
-            alert(`Berhasil mengimpor ${newCustomers.length} konsumen baru. ${skipped > 0 ? `(${skipped} konsumen dilewati karena nama sudah ada)` : ""}`);
+            showNotice("success", `Berhasil mengimpor ${newCustomers.length} konsumen baru.${skipped > 0 ? ` (${skipped} konsumen dilewati karena nama sudah ada)` : ""}`);
           } else {
-             // Fallback to adding one by one if onAddBulk is somehow not provided
-             newCustomers.forEach(c => onAdd(c.name, c.phone, c.address, c.exportSeparateSheet));
-             alert(`Berhasil mengimpor ${newCustomers.length} konsumen baru. ${skipped > 0 ? `(${skipped} konsumen dilewati karena nama sudah ada)` : ""}`);
+            // Fallback to adding one by one if onAddBulk is somehow not provided
+            newCustomers.forEach(c => onAdd(c.name, c.phone, c.address, c.exportSeparateSheet));
+            showNotice("success", `Berhasil mengimpor ${newCustomers.length} konsumen baru.${skipped > 0 ? ` (${skipped} konsumen dilewati karena nama sudah ada)` : ""}`);
           }
         } else {
-          alert(skipped > 0 ? `Semua konsumen dalam file sudah ada di sistem (${skipped} dilewati).` : "Tidak ada data konsumen valid ditemukan.");
+          showNotice("error", skipped > 0 ? `Semua konsumen dalam file sudah ada di sistem (${skipped} dilewati).` : "Tidak ada data konsumen valid ditemukan.");
         }
       } catch (err) {
         console.error(err);
-        alert("Gagal membaca file Excel.");
+        showNotice("error", "Gagal membaca file Excel.");
       }
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -389,6 +396,33 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border ${
+            notice.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {notice.type === "success" ? (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            aria-label="Tutup notifikasi"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {/* RENDER VIEW: ANALYTICS */}
       {activeTab === "ANALYTICS" ? (
@@ -534,14 +568,22 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                 </div>
                 {onSyncFromInvoices && (
                   <button
-                    onClick={() => {
+                      onClick={() => {
                       if (importSyncLocked) {
                         openLicenseModal(
                           "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
                         );
                         return;
                       }
-                      onSyncFromInvoices();
+                      const added = onSyncFromInvoices();
+                      if (typeof added === "number") {
+                        showNotice(
+                          "success",
+                          added > 0
+                            ? `Berhasil menambahkan ${added} konsumen baru dari data faktur.`
+                            : "Semua konsumen dari faktur sudah terdaftar."
+                        );
+                      }
                     }}
                     className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold transition-colors shadow-2xs ${
                       importSyncLocked
@@ -763,7 +805,7 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                         {editLocked ? <Lock size={13} /> : <Edit2 size={13} />} Edit
                       </button>
                       <button
-                        onClick={() => handleDeleteCustomer(c.id)}
+                        onClick={() => handleDeleteCustomer(c)}
                         className={`flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                           deleteLocked
                             ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
@@ -892,7 +934,7 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                                 {editLocked ? <Lock size={15} /> : <Edit2 size={16} />}
                               </button>
                               <button
-                                onClick={() => handleDeleteCustomer(c.id)}
+                                onClick={() => handleDeleteCustomer(c)}
                                 className={`rounded p-1.5 transition-colors ${
                                   deleteLocked
                                     ? "text-amber-600 hover:bg-amber-50"
@@ -1000,6 +1042,59 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteCustomer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingDeleteCustomer(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                  <Trash2 size={20} />
+                </div>
+                <h4 className="text-base font-bold text-gray-900">Hapus Data Konsumen</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCustomer(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+                aria-label="Tutup dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 leading-relaxed">
+              Apakah Anda yakin ingin menghapus konsumen{" "}
+              <strong className="text-gray-900">{pendingDeleteCustomer.name}</strong>?
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCustomer(null)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idToDelete = pendingDeleteCustomer.id;
+                  setPendingDeleteCustomer(null);
+                  onDelete(idToDelete);
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-sm font-bold text-white"
+              >
+                Ya, Hapus
+              </button>
+            </div>
           </div>
         </div>
       )}

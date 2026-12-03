@@ -37,7 +37,7 @@ import {
 import { useNotifications } from "../context/NotificationContext";
 import { useNavbar } from "../context/NavbarContext";
 import { CompanyLogo } from "./CompanyLogo";
-import { cn, formatCurrency } from "../utils";
+import { cn, formatCurrency, parseLocalDate, safeFormatDate } from "../utils";
 
 function getNotificationVisual(type: TransactionNotificationType) {
   switch (type) {
@@ -150,7 +150,8 @@ function getNotificationVisual(type: TransactionNotificationType) {
 }
 
 function formatRelativeTime(isoDate: string): string {
-  const date = new Date(isoDate);
+  const date = parseLocalDate(isoDate);
+  if (!date) return "-";
   const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
 
   if (diffSec < 15) return "Baru saja";
@@ -277,7 +278,7 @@ function ToastCard({
           <span>{visual.categoryLabel}</span>
           <span aria-hidden="true" className="text-slate-400">·</span>
           <span className="font-mono tabular-nums text-slate-500 font-medium">
-            {format(new Date(toast.createdAt), "HH:mm:ss")}
+            {safeFormatDate(toast.createdAt, "HH:mm:ss")}
           </span>
         </div>
 
@@ -437,7 +438,8 @@ export function NotificationDrawer({
     let todayCount = 0;
 
     notifications.forEach((n) => {
-      if (!isToday(new Date(n.createdAt))) return;
+      const created = parseLocalDate(n.createdAt);
+      if (!created || !isToday(created)) return;
       todayCount++;
       if (
         (n.type === "PAYMENT_ADDED" || n.type === "PAYMENT_BULK_ADDED") &&
@@ -511,8 +513,14 @@ export function NotificationDrawer({
     });
   }, [notifications, filterTab, searchQuery]);
 
-  const todayItems = filteredNotifications.filter((n) => isToday(new Date(n.createdAt)));
-  const earlierItems = filteredNotifications.filter((n) => !isToday(new Date(n.createdAt)));
+  const todayItems = filteredNotifications.filter((n) => {
+    const d = parseLocalDate(n.createdAt);
+    return Boolean(d && isToday(d));
+  });
+  const earlierItems = filteredNotifications.filter((n) => {
+    const d = parseLocalDate(n.createdAt);
+    return !d || !isToday(d);
+  });
 
   const handleItemClick = (item: AppNotification) => {
     if (!item.read) markAsRead(item.id);

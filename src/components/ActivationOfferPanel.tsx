@@ -52,7 +52,7 @@ export function ActivationOfferPanel({
     nowMs,
     validityInfo,
     redeemActivationCode,
-    isCodeUsed,
+    getIssuedCodeState,
     myOrders,
     purchaseActivationPackage,
     dismissMyOrder,
@@ -661,7 +661,8 @@ export function ActivationOfferPanel({
 
           <div className="space-y-2.5">
             {myOrders.map((order) => {
-              const codeAlreadyUsed = Boolean(order.issuedCode && isCodeUsed(order.issuedCode));
+              const codeState = order.issuedCode ? getIssuedCodeState(order.issuedCode) : "DELETED";
+              const codeUnavailable = order.status === "APPROVED" && codeState !== "READY";
               const waConfirmUrl = buildWhatsAppPurchaseUrl(
                 developerContact.whatsapp,
                 buildOrderMessage(
@@ -685,7 +686,7 @@ export function ActivationOfferPanel({
                   key={order.id}
                   className={`rounded-xl border p-3.5 space-y-2.5 ${
                     order.status === "APPROVED"
-                      ? codeAlreadyUsed
+                      ? codeUnavailable
                         ? "bg-slate-50 border-slate-200"
                         : "bg-emerald-50/70 border-emerald-200"
                       : order.status === "REJECTED"
@@ -702,7 +703,7 @@ export function ActivationOfferPanel({
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${
                             order.status === "APPROVED"
-                              ? codeAlreadyUsed
+                              ? codeUnavailable
                                 ? "bg-slate-600 text-white"
                                 : "bg-emerald-600 text-white"
                               : order.status === "REJECTED"
@@ -711,8 +712,12 @@ export function ActivationOfferPanel({
                           }`}
                         >
                           {order.status === "APPROVED"
-                            ? codeAlreadyUsed
+                            ? codeState === "USED"
                               ? "Disetujui · Sudah Digunakan"
+                              : codeState === "REVOKED"
+                              ? "Disetujui · Kode Dinonaktifkan"
+                              : codeState === "DELETED"
+                              ? "Disetujui · Kode Tidak Tersedia"
                               : "Disetujui · Kode Siap"
                             : order.status === "REJECTED"
                             ? "Ditolak"
@@ -769,13 +774,15 @@ export function ActivationOfferPanel({
                   )}
 
                   {order.status === "APPROVED" && order.issuedCode && (
-                    codeAlreadyUsed ? (
+                    codeUnavailable ? (
                       <div className="rounded-xl bg-white border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-slate-600">
-                          Kode aktivasi sudah digunakan dan tidak ditampilkan lagi.
+                          {codeState === "USED"
+                            ? "Kode aktivasi sudah digunakan dan tidak ditampilkan lagi."
+                            : "Kode aktivasi ini sudah dinonaktifkan atau dihapus oleh Developer."}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold uppercase">
-                          Sudah Dipakai
+                          {codeState === "USED" ? "Sudah Dipakai" : "Tidak Berlaku"}
                         </span>
                       </div>
                     ) : (

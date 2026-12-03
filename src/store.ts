@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from "uuid";
 import { db, handleFirestoreError, OperationType } from "./firebase";
 import { doc, setDoc, onSnapshot } from "firebase/firestore";
 import { CreateNotificationInput } from "./context/NotificationContext";
-import { formatCurrency } from "./utils";
+import { addDaysLocalISO, formatCurrency, getTodayLocalISO, normalizeExcelDateToISO } from "./utils";
 
 export const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   name: "AF Faktur",
@@ -464,14 +464,9 @@ export function useAppStore(
     mutateData((prev) => {
       const nextInvoices = prev.invoices.map((inv) => {
         if (inv.date) {
-          const d = new Date(inv.date);
-          d.setDate(d.getDate() + 30);
-          const year = d.getFullYear();
-          const month = String(d.getMonth() + 1).padStart(2, "0");
-          const day = String(d.getDate()).padStart(2, "0");
           return {
             ...inv,
-            dueDate: `${year}-${month}-${day}`,
+            dueDate: addDaysLocalISO(inv.date, 30),
           };
         }
         return inv;
@@ -594,45 +589,103 @@ export function useAppStore(
     }));
   };
 
-  const syncCustomersFromInvoices = () => {
-    mutateData((prev) => {
-      const nextCustomers = [...prev.customers];
-      let addedCount = 0;
+  const syncCustomersFromInvoices = (): number => {
+    const existingNames = new Set(
+      dataRef.current.customers.map((c) => c.name.trim().toLowerCase()).filter(Boolean)
+    );
+    const toAddNames = new Set<string>();
 
-      const invoiceCustomerNames = new Set(prev.invoices.map((inv) => inv.customerName));
-
-      invoiceCustomerNames.forEach((name) => {
-        if (!name) return;
-        if (!nextCustomers.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
-          nextCustomers.push({
-            id: uuidv4(),
-            name: name,
-            exportSeparateSheet: false,
-          });
-          addedCount++;
-        }
-      });
-
-      if (addedCount > 0) {
-        alert(`Berhasil menambahkan ${addedCount} konsumen baru dari data faktur.`);
-      } else {
-        alert("Semua konsumen dari faktur sudah terdaftar.");
+    dataRef.current.invoices.forEach((inv) => {
+      const cleanName = inv.customerName?.trim();
+      if (!cleanName) return;
+      const key = cleanName.toLowerCase();
+      if (!existingNames.has(key)) {
+        existingNames.add(key);
+        toAddNames.add(cleanName);
       }
-
-      return {
-        ...prev,
-        customers: nextCustomers,
-      };
     });
+
+    if (toAddNames.size > 0) {
+      mutateData((prev) => {
+        const nextCustomers = [...prev.customers];
+        const prevNames = new Set(
+          nextCustomers.map((c) => c.name.trim().toLowerCase()).filter(Boolean)
+        );
+        toAddNames.forEach((cleanName) => {
+          if (!prevNames.has(cleanName.toLowerCase())) {
+            prevNames.add(cleanName.toLowerCase());
+            nextCustomers.push({
+              id: uuidv4(),
+              name: cleanName,
+              exportSeparateSheet: false,
+            });
+          }
+        });
+        return {
+          ...prev,
+          customers: nextCustomers,
+        };
+      });
+    }
+
+    return toAddNames.size;
   };
 
   const restoreData = (jsonData: string): boolean => {
     try {
       const parsed = JSON.parse(jsonData);
       if (parsed && Array.isArray(parsed.invoices)) {
+        const sanitizedInvoices: Invoice[] = parsed.invoices
+          .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item: Record<string, unknown>) => {
+            const totalAmount = Math.max(0, Number(item.totalAmount) || 0);
+            const rawDate = normalizeExcelDateToISO(item.date, getTodayLocalISO());
+            const rawDueDate = normalizeExcelDateToISO(item.dueDate, addDaysLocalISO(rawDate, 30));
+            const rawPayments = Array.isArray(item.payments) ? item.payments : [];
+            const sanitizedPayments: Payment[] = rawPayments
+              .filter((p: unknown): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+              .map((p: Record<string, unknown>) => ({
+                id: typeof p.id === "string" && p.id.trim() ? p.id.trim() : uuidv4(),
+                date: normalizeExcelDateToISO(p.date, rawDate),
+                amount: Math.max(0, Number(p.amount) || 0),
+              }))
+              .filter((p: Payment) => p.amount > 0);
+
+            const totalPaid = sanitizedPayments.reduce((s, p) => s + p.amount, 0);
+            let status: Invoice["status"] = "UNPAID";
+            if (totalPaid >= totalAmount && totalAmount > 0) {
+              status = "PAID";
+            } else if (totalPaid > 0) {
+              status = "PARTIAL";
+            }
+
+            return {
+              id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : uuidv4(),
+              invoiceNumber: String(item.invoiceNumber || `INV-${uuidv4().slice(0, 6)}`).trim(),
+              customerName: String(item.customerName || "Konsumen Umum").trim(),
+              date: rawDate,
+              dueDate: rawDueDate,
+              totalAmount,
+              payments: sanitizedPayments,
+              status,
+            };
+          });
+
+        const sanitizedCustomers: Customer[] = Array.isArray(parsed.customers)
+          ? parsed.customers
+              .filter((c: unknown): c is Record<string, unknown> => Boolean(c && typeof c === "object" && String((c as Record<string, unknown>).name || "").trim()))
+              .map((c: Record<string, unknown>) => ({
+                id: typeof c.id === "string" && c.id.trim() ? c.id.trim() : uuidv4(),
+                name: String(c.name).trim(),
+                phone: typeof c.phone === "string" ? c.phone.trim() : "",
+                address: typeof c.address === "string" ? c.address.trim() : "",
+                exportSeparateSheet: Boolean(c.exportSeparateSheet),
+              }))
+          : [];
+
         mutateData((prev) => ({
-          invoices: deduplicateInvoices(parsed.invoices),
-          customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+          invoices: deduplicateInvoices(sanitizedInvoices),
+          customers: sanitizedCustomers,
           companyProfile: parsed.companyProfile
             ? { ...DEFAULT_COMPANY_PROFILE, ...parsed.companyProfile }
             : prev.companyProfile || DEFAULT_COMPANY_PROFILE,

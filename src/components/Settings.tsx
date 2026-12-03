@@ -32,6 +32,7 @@ import { FeatureLockedView } from "./AppLockScreen";
 import { useNavbar } from "../context/NavbarContext";
 import { useClock } from "../context/ClockContext";
 import { useLicense } from "../context/LicenseContext";
+import { getTodayLocalISO, normalizeExcelDateToISO } from "../utils";
 
 type SettingsTabId = "profil" | "navbar" | "jam" | "login" | "data" | "panduan" | "tentang";
 
@@ -112,7 +113,7 @@ export function Settings({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `backup_faktur_app_${new Date().toISOString().split("T")[0]}.json`;
+    a.download = `backup_faktur_app_${getTodayLocalISO()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -188,7 +189,7 @@ export function Settings({
       XLSX.utils.book_append_sheet(wb, wsInvoices, "Invoices");
       XLSX.utils.book_append_sheet(wb, wsPayments, "Payments");
 
-      XLSX.writeFile(wb, `backup_faktur_app_${new Date().toISOString().split("T")[0]}.xlsx`);
+      XLSX.writeFile(wb, `backup_faktur_app_${getTodayLocalISO()}.xlsx`);
       showFeedback("success", "File backup Excel berhasil diunduh.");
     } catch (err) {
       console.error(err);
@@ -253,36 +254,73 @@ export function Settings({
         const invoicesRaw: any[] = XLSX.utils.sheet_to_json(wsInvoices);
         const paymentsRaw: any[] = wsPayments ? XLSX.utils.sheet_to_json(wsPayments) : [];
 
-        const customers = customersRaw.map((c) => ({
-          id: String(c.id),
-          name: String(c.name),
-          phone: c.phone && c.phone !== "undefined" ? String(c.phone) : "",
-          address: c.address && c.address !== "undefined" ? String(c.address) : "",
-          exportSeparateSheet:
-            c.exportSeparateSheet === "true" || c.exportSeparateSheet === true,
-        }));
+        const cleanCellStr = (val: unknown): string =>
+          val === undefined || val === null ? "" : String(val).trim();
+
+        const todayISO = getTodayLocalISO();
+
+        const customers = customersRaw
+          .map((c, idx) => {
+            const name = cleanCellStr(c.name);
+            if (!name) return null;
+            const phone = cleanCellStr(c.phone);
+            const address = cleanCellStr(c.address);
+            return {
+              id: cleanCellStr(c.id) || `cust_${idx + 1}`,
+              name,
+              phone: phone === "undefined" ? "" : phone,
+              address: address === "undefined" ? "" : address,
+              exportSeparateSheet:
+                c.exportSeparateSheet === "true" || c.exportSeparateSheet === true,
+            };
+          })
+          .filter((c): c is NonNullable<typeof c> => c !== null);
 
         const paymentsMap: Record<string, any[]> = {};
-        paymentsRaw.forEach((p) => {
-          const invId = String(p.invoiceId);
+        paymentsRaw.forEach((p, idx) => {
+          const invId = cleanCellStr(p.invoiceId);
+          const numAmount = Number(p.amount);
+          if (!invId || !Number.isFinite(numAmount) || numAmount <= 0) return;
           if (!paymentsMap[invId]) paymentsMap[invId] = [];
           paymentsMap[invId].push({
-            id: String(p.id),
-            date: String(p.date),
-            amount: Number(p.amount),
+            id: cleanCellStr(p.id) || `pay_${idx + 1}`,
+            date: normalizeExcelDateToISO(p.date, todayISO),
+            amount: numAmount,
           });
         });
 
-        const invoices = invoicesRaw.map((inv) => ({
-          id: String(inv.id),
-          invoiceNumber: String(inv.invoiceNumber),
-          customerName: String(inv.customerName),
-          date: String(inv.date),
-          dueDate: String(inv.dueDate),
-          totalAmount: Number(inv.totalAmount),
-          status: String(inv.status),
-          payments: paymentsMap[String(inv.id)] || [],
-        }));
+        const invoices = invoicesRaw
+          .map((inv, idx) => {
+            const invoiceNumber = cleanCellStr(inv.invoiceNumber);
+            const customerName = cleanCellStr(inv.customerName);
+            if (!invoiceNumber || !customerName) return null;
+            const invId = cleanCellStr(inv.id) || `inv_${idx + 1}`;
+            const normalizedDate = normalizeExcelDateToISO(inv.date, todayISO);
+            const normalizedDueDate = normalizeExcelDateToISO(inv.dueDate, normalizedDate);
+            const totalAmount = Number(inv.totalAmount);
+            return {
+              id: invId,
+              invoiceNumber,
+              customerName,
+              date: normalizedDate,
+              dueDate: normalizedDueDate,
+              totalAmount: Number.isFinite(totalAmount) && totalAmount >= 0 ? totalAmount : 0,
+              status: cleanCellStr(inv.status) || "UNPAID",
+              payments: paymentsMap[invId] || [],
+            };
+          })
+          .filter((inv): inv is NonNullable<typeof inv> => inv !== null);
+
+        if (customers.length === 0 && invoices.length === 0) {
+          showFeedback(
+            "error",
+            "Tidak ada data konsumen atau faktur yang valid ditemukan di file Excel."
+          );
+          if (fileInputExcelRef.current) {
+            fileInputExcelRef.current.value = "";
+          }
+          return;
+        }
 
         const appData = { customers, invoices };
 
