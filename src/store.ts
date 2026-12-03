@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Invoice, Payment, Customer, AppData, CompanyProfile } from "./types";
 import { v4 as uuidv4 } from "uuid";
-import { db } from "./firebase";
+import { db, handleFirestoreError, OperationType } from "./firebase";
 import { doc, setDoc, onSnapshot } from "firebase/firestore";
 import { CreateNotificationInput } from "./context/NotificationContext";
 import { formatCurrency } from "./utils";
@@ -100,8 +100,8 @@ export function useAppStore(
         setIsLoading(false);
       },
       (error) => {
-        console.error("Firestore sync error:", error);
         setIsLoading(false);
+        handleFirestoreError(error, OperationType.GET, "appData/main");
       }
     );
 
@@ -121,7 +121,7 @@ export function useAppStore(
 
       // Save to Firebase
       setDoc(doc(db, "appData", "main"), next).catch((e) => {
-        console.error("Error saving to Firestore", e);
+        handleFirestoreError(e, OperationType.WRITE, "appData/main");
       });
       return next;
     });

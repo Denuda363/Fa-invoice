@@ -17,10 +17,12 @@ import {
   CalendarClock,
   Save,
   X,
+  Lock,
 } from "lucide-react";
 import { addDays, format, differenceInDays } from "date-fns";
 import { CustomerSelect } from "./CustomerSelect";
 import * as XLSX from "xlsx";
+import { useLicense } from "../context/LicenseContext";
 
 interface BulkInputFakturProps {
   customers: Customer[];
@@ -50,6 +52,12 @@ export function BulkInputFaktur({
   onSave,
   onCancel,
 }: BulkInputFakturProps) {
+  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const excelImportLocked = isFeatureLocked("BULK_INPUT_EXCEL_IMPORT");
+  const terminLocked = isFeatureLocked("BULK_INPUT_TERMIN");
+  const addGroupLocked = isFeatureLocked("BULK_INPUT_ADD_GROUP");
+  const saveLocked = isFeatureLocked("BULK_INPUT_SAVE");
+
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [formNotice, setFormNotice] = useState<{
     type: "error" | "success";
@@ -135,6 +143,10 @@ export function BulkInputFaktur({
   };
 
   const applyTermToGroup = (groupId: string, term: number) => {
+    if (terminLocked) {
+      openLicenseModal("Pengaturan Termin & Jatuh Tempo Cepat");
+      return;
+    }
     setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId) return g;
@@ -193,6 +205,10 @@ export function BulkInputFaktur({
   };
 
   const addRowsToGroup = (groupId: string, count = 1) => {
+    if (addGroupLocked) {
+      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      return;
+    }
     setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId) return g;
@@ -207,6 +223,10 @@ export function BulkInputFaktur({
   };
 
   const duplicateRow = (groupId: string, row: InvoiceRow) => {
+    if (addGroupLocked) {
+      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      return;
+    }
     setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId) return g;
@@ -234,6 +254,10 @@ export function BulkInputFaktur({
   };
 
   const addGroup = () => {
+    if (addGroupLocked) {
+      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      return;
+    }
     setGroups((prev) => [...prev, createEmptyGroup()]);
   };
 
@@ -250,6 +274,10 @@ export function BulkInputFaktur({
   };
 
   const downloadTemplate = () => {
+    if (excelImportLocked) {
+      openLicenseModal("Impor Faktur Excel & Template Excel");
+      return;
+    }
     const aoa = [
       ["KONSUMEN", "NO FAKTUR", "TANGGAL FAKTUR", "TERMIN (HARI)", "TOTAL TAGIHAN"],
       ["BD DIAN JATITUJUH", "INV-1001", format(new Date(), "yyyy-MM-dd"), "30", "500000"],
@@ -262,6 +290,11 @@ export function BulkInputFaktur({
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (excelImportLocked) {
+      e.target.value = "";
+      openLicenseModal("Impor Faktur Excel & Template Excel");
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -381,6 +414,10 @@ export function BulkInputFaktur({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveLocked) {
+      openLicenseModal("Simpan Faktur Baru");
+      return;
+    }
     setFormNotice(null);
 
     let allValidRows: Omit<Invoice, "id" | "payments" | "status">[] = [];
@@ -492,26 +529,39 @@ export function BulkInputFaktur({
             <button
               type="button"
               onClick={downloadTemplate}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 border-b-[3px] border-b-slate-400 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-all whitespace-nowrap shrink-0"
+              className={`inline-flex items-center gap-2 rounded-xl border border-slate-300 border-b-[3px] border-b-slate-400 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-all whitespace-nowrap shrink-0 ${
+                excelImportLocked ? "opacity-75" : ""
+              }`}
             >
               <FileDown size={16} className="text-blue-600" />
               <span>Template Excel</span>
+              {excelImportLocked && <Lock size={13} className="text-amber-500" />}
             </button>
 
             <div className="relative">
-              <input
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={handleFileUpload}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                title="Import Data dari Excel"
-              />
+              {!excelImportLocked && (
+                <input
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleFileUpload}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  title="Import Data dari Excel"
+                />
+              )}
               <button
                 type="button"
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-all whitespace-nowrap shrink-0"
+                onClick={
+                  excelImportLocked
+                    ? () => openLicenseModal("Impor Faktur Excel & Template Excel")
+                    : undefined
+                }
+                className={`inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-all whitespace-nowrap shrink-0 ${
+                  excelImportLocked ? "opacity-80" : ""
+                }`}
               >
                 <FileSpreadsheet size={16} />
                 <span>Import Excel</span>
+                {excelImportLocked && <Lock size={13} className="text-amber-200" />}
               </button>
             </div>
 
@@ -634,7 +684,7 @@ export function BulkInputFaktur({
                 {/* Quick Term Selector + Subtotal + Delete Group */}
                 <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 pt-1 lg:pt-0">
                   {/* Batch Term Presets */}
-                  <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                  <div className={`flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 ${terminLocked ? "opacity-75" : ""}`}>
                     <span className="text-[11px] font-semibold text-slate-500 px-1.5 flex items-center gap-1">
                       <CalendarClock size={12} className="text-blue-600" />
                       Termin:
@@ -650,6 +700,7 @@ export function BulkInputFaktur({
                         {days}h
                       </button>
                     ))}
+                    {terminLocked && <Lock size={12} className="text-amber-500 mr-1" />}
                   </div>
 
                   {/* Subtotal Konsumen */}
@@ -699,11 +750,12 @@ export function BulkInputFaktur({
                             <button
                               type="button"
                               onClick={() => duplicateRow(group.id, row)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800"
+                              className={`inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 ${addGroupLocked ? "opacity-75" : ""}`}
                               title="Gandakan baris ini"
                             >
                               <CopyPlus size={14} />
                               <span>Duplikat</span>
+                              {addGroupLocked && <Lock size={11} className="text-amber-500" />}
                             </button>
                             {group.rows.length > 1 && (
                               <button
@@ -765,6 +817,7 @@ export function BulkInputFaktur({
                             <input
                               type="number"
                               min="0"
+                              disabled={terminLocked}
                               value={row.termDays}
                               onChange={(e) => {
                                 const val =
@@ -774,7 +827,7 @@ export function BulkInputFaktur({
                                 updateRow(group.id, row.id, "termDays", val);
                               }}
                               placeholder="30"
-                              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none disabled:bg-slate-100 disabled:text-slate-400"
                             />
                           </div>
                         </div>
@@ -786,11 +839,12 @@ export function BulkInputFaktur({
                           <input
                             type="date"
                             required={groupIndex === 0 && rowIndex === 0}
+                            disabled={terminLocked}
                             value={row.dueDate}
                             onChange={(e) =>
                               updateRow(group.id, row.id, "dueDate", e.target.value)
                             }
-                            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none disabled:bg-slate-100 disabled:text-slate-400"
                           />
                         </div>
 
@@ -884,6 +938,7 @@ export function BulkInputFaktur({
                                 <input
                                   type="number"
                                   min="0"
+                                  disabled={terminLocked}
                                   value={row.termDays}
                                   onChange={(e) => {
                                     const val =
@@ -892,7 +947,7 @@ export function BulkInputFaktur({
                                         : parseInt(e.target.value, 10);
                                     updateRow(group.id, row.id, "termDays", val);
                                   }}
-                                  className="w-full rounded-lg border border-slate-300 bg-white pl-2.5 pr-7 py-2 text-sm font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                                  className="w-full rounded-lg border border-slate-300 bg-white pl-2.5 pr-7 py-2 text-sm font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                                 <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-medium text-slate-400">
                                   hr
@@ -903,11 +958,12 @@ export function BulkInputFaktur({
                               <input
                                 type="date"
                                 required={groupIndex === 0 && rowIndex === 0}
+                                disabled={terminLocked}
                                 value={row.dueDate}
                                 onChange={(e) =>
                                   updateRow(group.id, row.id, "dueDate", e.target.value)
                                 }
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none disabled:bg-slate-100 disabled:text-slate-400"
                               />
                             </td>
                             <td className="px-2 py-2.5">
@@ -962,18 +1018,20 @@ export function BulkInputFaktur({
                   <button
                     type="button"
                     onClick={() => addRowsToGroup(group.id, 1)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs sm:text-sm font-bold transition-colors"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs sm:text-sm font-bold transition-colors ${addGroupLocked ? "opacity-75" : ""}`}
                   >
                     <Plus size={15} />
                     <span>Tambah 1 Baris</span>
+                    {addGroupLocked && <Lock size={12} className="text-amber-500" />}
                   </button>
                   <button
                     type="button"
                     onClick={() => addRowsToGroup(group.id, 5)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 text-xs sm:text-sm font-semibold transition-colors"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 text-xs sm:text-sm font-semibold transition-colors ${addGroupLocked ? "opacity-75" : ""}`}
                   >
                     <Plus size={14} />
                     <span>+ 5 Baris Sekaligus</span>
+                    {addGroupLocked && <Lock size={12} className="text-amber-500" />}
                   </button>
                 </div>
               </div>
@@ -986,10 +1044,11 @@ export function BulkInputFaktur({
           <button
             type="button"
             onClick={addGroup}
-            className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 px-6 py-3.5 text-sm font-bold text-slate-700 hover:bg-blue-50/40 hover:border-blue-400 hover:text-blue-700 w-full transition-all"
+            className={`flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 px-6 py-3.5 text-sm font-bold text-slate-700 hover:bg-blue-50/40 hover:border-blue-400 hover:text-blue-700 w-full transition-all ${addGroupLocked ? "opacity-75" : ""}`}
           >
             <UserPlus size={18} />
             <span>Tambah Kelompok Konsumen Lainnya</span>
+            {addGroupLocked && <Lock size={14} className="text-amber-500" />}
           </button>
         </div>
 
@@ -1016,10 +1075,12 @@ export function BulkInputFaktur({
             </button>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-blue-700 transition-all"
+              className={`inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-blue-700 transition-all ${
+                saveLocked ? "opacity-80" : ""
+              }`}
             >
-              <Save size={16} />
-              <span>Simpan Semua Faktur</span>
+              {saveLocked ? <Lock size={16} className="text-amber-200" /> : <Save size={16} />}
+              <span>{saveLocked ? "Simpan Faktur (Terkunci)" : "Simpan Semua Faktur"}</span>
             </button>
           </div>
         </div>

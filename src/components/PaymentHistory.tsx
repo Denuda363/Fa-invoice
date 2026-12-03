@@ -18,12 +18,15 @@ import {
   ExternalLink,
   Percent,
   RotateCcw,
+  Lock,
 } from "lucide-react";
 import { format } from "date-fns";
 import { id } from "date-fns/locale";
 import * as XLSX from "xlsx-js-style";
 import { Pagination } from "./Pagination";
 import { formatCurrency } from "../utils";
+import { useLicense } from "../context/LicenseContext";
+import { FeatureLockedView } from "./AppLockScreen";
 
 export interface CustomerPaymentStat {
   customerName: string;
@@ -44,6 +47,13 @@ interface PaymentHistoryProps {
 }
 
 export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: PaymentHistoryProps) {
+  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const searchFilterLocked = isFeatureLocked("PAYMENT_SEARCH_FILTER");
+  const editLocked = isFeatureLocked("PAYMENT_EDIT");
+  const deleteLocked = isFeatureLocked("PAYMENT_DELETE");
+  const customerRekapLocked = isFeatureLocked("PAYMENT_CUSTOMER_REKAP_TAB");
+  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
+
   const [activeTab, setActiveTab] = useState<"TRANSACTIONS" | "CUSTOMERS">("TRANSACTIONS");
   
   // Shared Date Range Filter for both tabs
@@ -307,12 +317,24 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   }, [filteredPayments, grandTotalPaidAll, allCustomerList]);
 
   const handleEditClick = (paymentId: string, date: string, amount: number) => {
+    if (editLocked) {
+      openLicenseModal(
+        "Fitur Edit Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     setEditingPaymentId(paymentId);
     setEditDate(date);
     setEditAmount(amount);
   };
 
   const handleSaveEdit = (invoiceId: string, paymentId: string) => {
+    if (editLocked) {
+      openLicenseModal(
+        "Fitur Edit Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (!editDate || editAmount === "") {
       alert("Tanggal dan nominal bayar harus diisi.");
       return;
@@ -322,6 +344,12 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   };
 
   const handleDelete = (invoiceId: string, paymentId: string) => {
+    if (deleteLocked) {
+      openLicenseModal(
+        "Fitur Hapus Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (window.confirm("Apakah Anda yakin ingin menghapus pembayaran ini?")) {
       onDeletePayment(invoiceId, paymentId);
     }
@@ -329,6 +357,12 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   // Switch to Transactions Tab specifically filtered by a customer
   const handleFilterByCustomer = (customerName: string) => {
+    if (searchFilterLocked) {
+      openLicenseModal(
+        "Fitur Cari & Filter Pembayaran per Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     setSelectedCustomer(customerName);
     setSearchTerm("");
     setCurrentPage(1);
@@ -337,6 +371,12 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   // Comprehensive Export Excel with 2 detailed worksheets
   const exportExcel = () => {
+    if (exportExcelLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const wb = XLSX.utils.book_new();
 
     const borderStyle = {
@@ -567,10 +607,18 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
         <div className="flex gap-2 flex-wrap items-center">
           <button
             onClick={exportExcel}
-            className="flex items-center gap-2 rounded-xl border border-emerald-600 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors shadow-2xs"
-            title="Download file Excel dengan 2 sheet: Riwayat Transaksi & Rekap Total per Konsumen"
+            className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors shadow-2xs ${
+              exportExcelLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-emerald-600 bg-white text-emerald-700 hover:bg-emerald-50"
+            }`}
+            title={
+              exportExcelLocked
+                ? "Fitur Ekspor Excel sedang dikunci"
+                : "Download file Excel dengan 2 sheet: Riwayat Transaksi & Rekap Total per Konsumen"
+            }
           >
-            <FileDown size={18} />
+            {exportExcelLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             <span>Export Excel Lengkap</span>
           </button>
         </div>
@@ -683,7 +731,11 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                 : "bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-900"
             }`}
           >
-            <Users size={16} />
+            {customerRekapLocked ? (
+              <Lock size={15} className={activeTab === "CUSTOMERS" ? "text-amber-200" : "text-amber-500"} />
+            ) : (
+              <Users size={16} />
+            )}
             <span>Total per Konsumen</span>
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -737,6 +789,30 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       {activeTab === "TRANSACTIONS" && (
         <div className="space-y-4">
           {/* Filters Bar */}
+          {searchFilterLocked ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Lock size={18} />
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-amber-950">
+                    Cari, Filter Konsumen & Tanggal Pembayaran Dikunci
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Bilah pencarian dan filter rentang tanggal pembayaran sementara dinonaktifkan oleh Developer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLicenseModal("Cari, Filter Konsumen & Tanggal Pembayaran")}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
+              >
+                Buka / Aktivasi
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3 bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
             <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
               {/* Search Input */}
@@ -863,6 +939,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
               </button>
             </div>
           </div>
+          )}
 
           {/* Transaction Summary Counter */}
           <div className="flex items-center justify-between text-xs text-gray-500 px-1">
@@ -971,16 +1048,24 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                         <>
                           <button
                             onClick={() => handleEditClick(payment.id, payment.date, payment.amount)}
-                            className="flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50"
+                            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                              editLocked
+                                ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                : "border-gray-200 text-blue-600 hover:bg-blue-50"
+                            }`}
                           >
-                            <Edit2 size={13} />
+                            {editLocked ? <Lock size={13} /> : <Edit2 size={13} />}
                             <span>Edit</span>
                           </button>
                           <button
                             onClick={() => handleDelete(invoice.id, payment.id)}
-                            className="flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold text-red-600 hover:bg-red-50"
+                            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                              deleteLocked
+                                ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                : "border-gray-200 text-red-600 hover:bg-red-50"
+                            }`}
                           >
-                            <Trash2 size={13} />
+                            {deleteLocked ? <Lock size={13} /> : <Trash2 size={13} />}
                             <span>Hapus</span>
                           </button>
                         </>
@@ -1104,17 +1189,25 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                             <div className="flex items-center justify-end gap-2">
                               <button
                                 onClick={() => handleEditClick(payment.id, payment.date, payment.amount)}
-                                className="rounded p-1.5 text-blue-600 hover:bg-blue-50 transition-colors"
-                                title="Edit"
+                                className={`rounded p-1.5 transition-colors ${
+                                  editLocked
+                                    ? "text-amber-600 hover:bg-amber-50"
+                                    : "text-blue-600 hover:bg-blue-50"
+                                }`}
+                                title={editLocked ? "Fitur Edit Pembayaran terkunci" : "Edit"}
                               >
-                                <Edit2 size={16} />
+                                {editLocked ? <Lock size={15} /> : <Edit2 size={16} />}
                               </button>
                               <button
                                 onClick={() => handleDelete(invoice.id, payment.id)}
-                                className="rounded p-1.5 text-red-600 hover:bg-red-50 transition-colors"
-                                title="Hapus"
+                                className={`rounded p-1.5 transition-colors ${
+                                  deleteLocked
+                                    ? "text-amber-600 hover:bg-amber-50"
+                                    : "text-red-600 hover:bg-red-50"
+                                }`}
+                                title={deleteLocked ? "Fitur Hapus Pembayaran terkunci" : "Hapus"}
                               >
-                                <Trash2 size={16} />
+                                {deleteLocked ? <Lock size={15} /> : <Trash2 size={16} />}
                               </button>
                             </div>
                           </td>
@@ -1146,8 +1239,35 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       {/* TAB 2: TOTAL PEMBAYARAN SETIAP KONSUMEN                                   */}
       {/* ========================================================================= */}
       {activeTab === "CUSTOMERS" && (
+        customerRekapLocked ? (
+          <FeatureLockedView featureName="Rekap Total Pembayaran per Konsumen" />
+        ) : (
         <div className="space-y-4">
           {/* Customer Date Range & Filter Toolbar */}
+          {searchFilterLocked ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Lock size={18} />
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-amber-950">
+                    Cari, Urutkan & Filter Rentang Tanggal Dikunci
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLicenseModal("Cari, Filter Konsumen & Tanggal Pembayaran")}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
+              >
+                Buka / Aktivasi
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3 bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
             {/* Top row: Search, Sort & Toggle */}
             <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
@@ -1298,6 +1418,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
               </div>
             </div>
           </div>
+          )}
 
           {/* Active Date Banner Notification */}
           {isPeriodActive && (
@@ -1567,6 +1688,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
             itemName="konsumen"
           />
         </div>
+        )
       )}
     </div>
   );

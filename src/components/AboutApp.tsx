@@ -11,11 +11,47 @@ import {
   Smartphone,
   FileSpreadsheet,
   Heart,
-  ExternalLink,
+  Clock,
+  Infinity as InfinityIcon,
+  KeyRound,
+  Mail,
+  MessageCircle,
 } from "lucide-react";
+import { useLicense } from "../context/LicenseContext";
+import {
+  buildEmailPurchaseUrl,
+  buildWhatsAppPurchaseUrl,
+  formatIndonesianDateTime,
+} from "../utils/licensePricing";
 
 export function AboutApp() {
   const currentYear = new Date().getFullYear();
+  const { config, validityInfo, openLicenseModal, openDeveloperGate } = useLicense();
+  const tapCountRef = React.useRef(0);
+  const lastTapRef = React.useRef(0);
+
+  const handleSecretBadgeTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current > 2000) {
+      tapCountRef.current = 0;
+    }
+    lastTapRef.current = now;
+    tapCountRef.current += 1;
+    if (tapCountRef.current >= 5) {
+      tapCountRef.current = 0;
+      openDeveloperGate();
+    }
+  };
+
+  const waUrl = buildWhatsAppPurchaseUrl(
+    config.developerContact.whatsapp,
+    "Halo Developer AF Faktur, saya ingin menanyakan pembelian kode aktivasi."
+  );
+  const mailUrl = buildEmailPurchaseUrl(
+    config.developerContact.email,
+    "Informasi Kode Aktivasi AF Faktur",
+    "Halo Developer, saya ingin menanyakan kode aktivasi aplikasi AF Faktur."
+  );
 
   return (
     <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm overflow-hidden relative">
@@ -32,7 +68,10 @@ export function AboutApp() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-xl font-bold text-slate-900 tracking-tight">Tentang Aplikasi</h3>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200/60">
+              <span
+                onClick={handleSecretBadgeTap}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200/60 select-none cursor-default"
+              >
                 <Sparkles size={11} className="text-blue-600" />
                 Versi 2.5 Pro
               </span>
@@ -44,7 +83,10 @@ export function AboutApp() {
         </div>
 
         {/* Developer Badge Pill */}
-        <div className="inline-flex items-center gap-2 self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-linear-to-r from-indigo-50 to-blue-50 border border-indigo-200/80 text-indigo-900 shadow-2xs">
+        <div
+          onClick={handleSecretBadgeTap}
+          className="inline-flex items-center gap-2 self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-linear-to-r from-indigo-50 to-blue-50 border border-indigo-200/80 text-indigo-900 shadow-2xs select-none cursor-default"
+        >
           <Code2 size={16} className="text-indigo-600" />
           <div className="text-left">
             <span className="block text-[10px] text-indigo-600 font-bold uppercase tracking-wider">Developer</span>
@@ -128,6 +170,71 @@ export function AboutApp() {
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Masa Aktif Aplikasi & Lisensi Card */}
+      <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              validityInfo.tone === "emerald"
+                ? "bg-emerald-100 text-emerald-700"
+                : validityInfo.tone === "amber"
+                ? "bg-amber-100 text-amber-700"
+                : "bg-rose-100 text-rose-700"
+            }`}
+          >
+            {validityInfo.isLifetime ? <InfinityIcon size={20} /> : <Clock size={20} />}
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-sm font-extrabold text-slate-900">
+                Masa Aktif Aplikasi: {validityInfo.statusLabel}
+              </h4>
+              {config.licenseStatus.planLabel && (
+                <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700">
+                  {config.licenseStatus.planLabel}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600">
+              {validityInfo.detailLabel}
+              {config.licenseStatus.activatedAt &&
+                ` · Diaktivasi pada ${formatIndonesianDateTime(config.licenseStatus.activatedAt)}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {waUrl && (
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white transition-colors"
+            >
+              <MessageCircle size={14} />
+              <span>WA Developer</span>
+            </a>
+          )}
+          {mailUrl && (
+            <a
+              href={mailUrl}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 transition-colors"
+            >
+              <Mail size={14} />
+              <span>Email</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => openLicenseModal()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-bold text-white shadow-xs transition-colors"
+          >
+            <KeyRound size={14} />
+            <span>Aktivasi / Perpanjang</span>
+          </button>
         </div>
       </div>
 

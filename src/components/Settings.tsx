@@ -17,18 +17,23 @@ import {
   AlertTriangle,
   X,
   SlidersHorizontal,
+  Lock,
+  KeyRound,
 } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
-import { CompanyProfile } from "../types";
+import { AppFeatureKey, CompanyProfile } from "../types";
 import { UserGuide } from "./UserGuide";
 import { NavbarSettingsPanel } from "./NavbarSettingsPanel";
 import { ClockSettingsPanel } from "./ClockSettingsPanel";
 import { CompanyProfilePanel } from "./CompanyProfilePanel";
+import { LoginSettingsPanel } from "./LoginSettingsPanel";
 import { AboutApp } from "./AboutApp";
+import { FeatureLockedView } from "./AppLockScreen";
 import { useNavbar } from "../context/NavbarContext";
 import { useClock } from "../context/ClockContext";
+import { useLicense } from "../context/LicenseContext";
 
-type SettingsTabId = "profil" | "navbar" | "jam" | "data" | "panduan" | "tentang";
+type SettingsTabId = "profil" | "navbar" | "jam" | "login" | "data" | "panduan" | "tentang";
 
 interface SettingsProps {
   companyProfile: CompanyProfile;
@@ -59,6 +64,7 @@ export function Settings({
 }: SettingsProps) {
   const { activeTheme } = useNavbar();
   const { activeClockMeta } = useClock();
+  const { isFeatureLocked, openLicenseModal } = useLicense();
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("profil");
   const [feedback, setFeedback] = useState<{
@@ -81,12 +87,22 @@ export function Settings({
     id: SettingsTabId;
     label: string;
     icon: React.ComponentType<{ size?: number; className?: string }>;
+    featureKey?: AppFeatureKey;
+    hasSubLocks?: boolean;
   }[] = [
-    { id: "profil", label: "Profil", icon: Building2 },
-    { id: "navbar", label: "Tema 3D", icon: Palette },
-    { id: "jam", label: "Gaya Jam", icon: Clock },
-    { id: "data", label: "Backup & Data", icon: Database },
-    { id: "panduan", label: "Panduan", icon: BookOpen },
+    { id: "profil", label: "Profil", icon: Building2, featureKey: "SETTINGS_COMPANY_PROFILE" },
+    { id: "navbar", label: "Tema 3D", icon: Palette, featureKey: "SETTINGS_THEME_LAYOUT" },
+    { id: "jam", label: "Gaya Jam", icon: Clock, featureKey: "SETTINGS_CLOCK" },
+    {
+      id: "login",
+      label: "Login",
+      icon: KeyRound,
+      hasSubLocks:
+        isFeatureLocked("SETTINGS_LOGIN_TOGGLE") ||
+        isFeatureLocked("SETTINGS_LOGIN_USERNAME"),
+    },
+    { id: "data", label: "Backup & Data", icon: Database, featureKey: "SETTINGS_DATA" },
+    { id: "panduan", label: "Panduan", icon: BookOpen, featureKey: "SETTINGS_GUIDE" },
     { id: "tentang", label: "Tentang", icon: Info },
   ];
 
@@ -363,6 +379,9 @@ export function Settings({
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
+            const locked = Boolean(
+              (tab.featureKey ? isFeatureLocked(tab.featureKey) : false) || tab.hasSubLocks
+            );
             return (
               <button
                 key={tab.id}
@@ -378,6 +397,7 @@ export function Settings({
               >
                 <Icon size={16} className="shrink-0" />
                 <span>{tab.label}</span>
+                {locked && <Lock size={12} className={isActive ? "text-amber-200" : "text-amber-500"} />}
               </button>
             );
           })}
@@ -424,24 +444,67 @@ export function Settings({
             className="w-full"
           >
             {activeTab === "profil" && (
-              <CompanyProfilePanel
-                profile={companyProfile}
-                onSave={onUpdateCompanyProfile}
-                onReset={onResetCompanyProfile}
-              />
+              isFeatureLocked("SETTINGS_COMPANY_PROFILE") ? (
+                <FeatureLockedView featureName="Profil Usaha & Logo Perusahaan" />
+              ) : (
+                <CompanyProfilePanel
+                  profile={companyProfile}
+                  onSave={onUpdateCompanyProfile}
+                  onReset={onResetCompanyProfile}
+                />
+              )
             )}
 
             {activeTab === "navbar" && (
-              <NavbarSettingsPanel companyProfile={companyProfile} />
+              isFeatureLocked("SETTINGS_THEME_LAYOUT") ? (
+                <FeatureLockedView featureName="Tema 3D & Navbar" />
+              ) : (
+                <NavbarSettingsPanel companyProfile={companyProfile} />
+              )
             )}
 
-            {activeTab === "jam" && <ClockSettingsPanel />}
+            {activeTab === "jam" && (
+              isFeatureLocked("SETTINGS_CLOCK") ? (
+                <FeatureLockedView featureName="Gaya Jam Realtime" />
+              ) : (
+                <ClockSettingsPanel />
+              )
+            )}
+
+            {activeTab === "login" && <LoginSettingsPanel />}
 
             {activeTab === "data" && (
+              isFeatureLocked("SETTINGS_DATA") ? (
+                <FeatureLockedView featureName="Backup, Restore & Reset Data" />
+              ) : (
               <div className="space-y-5">
             {/* Row 1: JSON & Excel Backup side-by-side */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {/* Backup & Restore JSON */}
+              {isFeatureLocked("SETTINGS_BACKUP_JSON") ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Lock size={18} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-amber-950">
+                        Backup & Restore (JSON) Dinonaktifkan
+                      </h3>
+                      <p className="text-xs text-amber-800">
+                        Fitur cadangan/pemulihan JSON dikunci sementara oleh Developer.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openLicenseModal("Backup & Restore JSON")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
+                  >
+                    Buka / Aktivasi
+                  </button>
+                </div>
+              ) : (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-5">
                 <div>
                   <div className="flex items-center gap-3 mb-3">
@@ -491,8 +554,33 @@ export function Settings({
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Backup & Restore Excel */}
+              {isFeatureLocked("SETTINGS_BACKUP_EXCEL") ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Lock size={18} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-amber-950">
+                        Backup & Restore (Excel) Dinonaktifkan
+                      </h3>
+                      <p className="text-xs text-amber-800">
+                        Fitur cadangan/pemulihan Excel dikunci sementara oleh Developer.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openLicenseModal("Backup & Restore Excel")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
+                  >
+                    Buka / Aktivasi
+                  </button>
+                </div>
+              ) : (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-5">
                 <div>
                   <div className="flex items-center gap-3 mb-3">
@@ -542,11 +630,36 @@ export function Settings({
                   </div>
                 </div>
               </div>
+              )}
             </div>
 
             {/* Row 2: Maintenance & Danger Zone side-by-side */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {/* Pemeliharaan Data */}
+              {isFeatureLocked("SETTINGS_RESET_DUE_DATES") ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Lock size={18} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-amber-950">
+                        Reset Tanggal Jatuh Tempo Dinonaktifkan
+                      </h3>
+                      <p className="text-xs text-amber-800">
+                        Fitur pemeliharaan jatuh tempo dikunci sementara oleh Developer.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openLicenseModal("Reset Tanggal Jatuh Tempo Otomatis")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
+                  >
+                    Buka / Aktivasi
+                  </button>
+                </div>
+              ) : (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-3 mb-2">
@@ -576,8 +689,33 @@ export function Settings({
                   </button>
                 </div>
               </div>
+              )}
 
               {/* Danger Zone */}
+              {isFeatureLocked("SETTINGS_RESET_DATA") ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Lock size={18} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-amber-950">
+                        Reset Semua Data Dinonaktifkan
+                      </h3>
+                      <p className="text-xs text-amber-800">
+                        Fitur penghapusan massal data dikunci sementara oleh Developer.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openLicenseModal("Reset Semua Data Permanen")}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
+                  >
+                    Buka / Aktivasi
+                  </button>
+                </div>
+              ) : (
               <div className="rounded-2xl border border-rose-200 border-b-[4px] border-b-rose-300 bg-rose-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-3 mb-2">
@@ -607,11 +745,19 @@ export function Settings({
                   </button>
                 </div>
               </div>
+              )}
             </div>
           </div>
+              )
         )}
 
-            {activeTab === "panduan" && <UserGuide companyProfile={companyProfile} />}
+            {activeTab === "panduan" && (
+              isFeatureLocked("SETTINGS_GUIDE") ? (
+                <FeatureLockedView featureName="Buku Panduan & Cetak PDF" />
+              ) : (
+                <UserGuide companyProfile={companyProfile} />
+              )
+            )}
 
         {activeTab === "tentang" && <AboutApp />}
           </motion.div>

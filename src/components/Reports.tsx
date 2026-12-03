@@ -3,11 +3,12 @@ import { Invoice, Customer, CompanyProfile } from "../types";
 import { formatCurrency, cn } from "../utils";
 import { format, differenceInDays } from "date-fns";
 import { id } from "date-fns/locale";
-import { FileDown, FileText, Search, Filter, CheckSquare, Square, Check, Upload, Calendar, RotateCcw, X, Banknote } from "lucide-react";
+import { FileDown, FileText, Search, Filter, CheckSquare, Square, Check, Upload, Calendar, RotateCcw, X, Banknote, Lock } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
 import { Pagination } from "./Pagination";
+import { useLicense } from "../context/LicenseContext";
 
 interface ReportsProps {
   invoices: Invoice[];
@@ -18,6 +19,15 @@ interface ReportsProps {
 }
 
 export function Reports({ invoices, customers = [], companyProfile, onPayFaktur, onBulkPay }: ReportsProps) {
+  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const advFilterLocked = isFeatureLocked("REPORTS_ADVANCED_FILTER");
+  const singlePayLocked = isFeatureLocked("REPORT_SINGLE_PAY");
+  const bulkPayLocked = isFeatureLocked("REPORT_BULK_PAY");
+  const importPayLocked = isFeatureLocked("REPORT_IMPORT_PAYMENT");
+  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
+  const exportPdfLocked = isFeatureLocked("EXPORT_PDF");
+  const exportTxtLocked = isFeatureLocked("EXPORT_TXT");
+
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("UNPAID");
   const [dueDateFilter, setDueDateFilter] = useState("ALL");
@@ -211,6 +221,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       : customerEntries.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
 
   const handleToggleSelect = (invoiceId: string) => {
+    if (bulkPayLocked) {
+      openLicenseModal(
+        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const newSet = new Set(selectedIds);
     if (newSet.has(invoiceId)) {
       newSet.delete(invoiceId);
@@ -221,6 +237,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const handleBulkPayClick = () => {
+    if (bulkPayLocked) {
+      openLicenseModal(
+        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (selectedIds.size === 0) return;
     if (window.confirm(`Anda yakin ingin memproses pelunasan untuk ${selectedIds.size} faktur terpilih?`)) {
       const today = format(new Date(), "yyyy-MM-dd");
@@ -242,11 +264,27 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     }
   };
 
+  const handleSinglePayClick = (inv: Invoice) => {
+    if (singlePayLocked) {
+      openLicenseModal(
+        "Fitur Bayar / Cicil Faktur Satuan sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
+    onPayFaktur?.(inv);
+  };
+
   const selectableInvoices = filteredInvoices.filter((inv) => inv.status !== "PAID");
   const isAllFilteredSelected =
     selectableInvoices.length > 0 && selectableInvoices.every((inv) => selectedIds.has(inv.id));
 
   const handleSelectAllFiltered = () => {
+    if (bulkPayLocked) {
+      openLicenseModal(
+        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (isAllFilteredSelected) {
       const newSet = new Set(selectedIds);
       selectableInvoices.forEach((inv) => newSet.delete(inv.id));
@@ -264,7 +302,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   // Metrics for checked/selected invoices
   const selectedInvoices = invoices.filter((inv) => selectedIds.has(inv.id));
-  const selectedCount = selectedInvoices.length;
+  const selectedCount = bulkPayLocked ? 0 : selectedInvoices.length;
   const selectedTotalNominal = selectedInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
   const selectedTotalPaid = selectedInvoices.reduce(
     (sum, inv) => sum + inv.payments.reduce((pSum, p) => pSum + p.amount, 0),
@@ -273,6 +311,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   const selectedTotalRemaining = selectedTotalNominal - selectedTotalPaid;
 
   const downloadPaymentTemplate = () => {
+    if (importPayLocked) {
+      openLicenseModal(
+        "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const aoa: any[][] = [
       ["NO FAKTUR", "NOMINAL BAYAR", "TANGGAL BAYAR"],
       ["INV-1001", "500000", format(new Date(), "yyyy-MM-dd")],
@@ -285,6 +329,13 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const handleImportPayment = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (importPayLocked) {
+      openLicenseModal(
+        "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -362,6 +413,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const exportPaymentsExcel = () => {
+    if (exportExcelLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const aoa: any[][] = [
       ["NO", "TANGGAL BAYAR", "KONSUMEN", "NO FAKTUR", "NOMINAL FAKTUR", "NOMINAL BAYAR"],
     ];
@@ -460,6 +517,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const exportExcel = () => {
+    if (exportExcelLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const aoa: any[][] = [
       ["NO", "CUSTOMER", "TGL FAKTUR", "NO FAKTUR", "NOMINAL", "BAYAR", "SISA", "TGL JATUH TEMPO", "", "", "keterangan lunas"],
       ["", "", "", "", "", "", "", "TGL", "BULAN", "TAHUN", ""],
@@ -996,6 +1059,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const exportPDF = () => {
+    if (exportPdfLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Laporan ke PDF (.pdf) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const doc = new jsPDF();
     const cName = companyProfile?.name || "AF Faktur";
     const cAddress = companyProfile?.address || "";
@@ -1085,6 +1154,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
   };
 
   const exportTxt = () => {
+    if (exportTxtLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Ringkasan Teks (.txt) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (customerEntries.length === 0) return;
 
     const lines = customerEntries.map(([customerName, customerInvoices]) => {
@@ -1159,54 +1234,88 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
           )}
           <button
             onClick={exportExcel}
-            className="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
+              exportExcelLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+            }`}
           >
-            <FileDown size={18} />
+            {exportExcelLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             Export Excel
           </button>
           <button
             onClick={exportPaymentsExcel}
-            className="flex items-center gap-2 rounded-lg border border-blue-600 bg-white px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50"
+            className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
+              exportExcelLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-blue-600 bg-white text-blue-600 hover:bg-blue-50"
+            }`}
           >
-            <FileDown size={18} />
+            {exportExcelLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             Export Pembayaran
           </button>
           <button
             onClick={exportPDF}
-            className="flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+            className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+              exportPdfLocked
+                ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "bg-red-600 text-white hover:bg-red-700"
+            }`}
           >
-            <FileDown size={18} />
+            {exportPdfLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             Export PDF
           </button>
           <button
             onClick={exportTxt}
-            disabled={customerEntries.length === 0}
-            className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            title="Export ringkasan tagihan per konsumen ke file TXT"
+            disabled={!exportTxtLocked && customerEntries.length === 0}
+            className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
+              exportTxtLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-slate-700 bg-slate-800 text-white hover:bg-slate-900"
+            }`}
+            title={exportTxtLocked ? "Fitur Ekspor TXT sedang dikunci" : "Export ringkasan tagihan per konsumen ke file TXT"}
           >
-            <FileText size={18} />
+            {exportTxtLocked ? <Lock size={16} className="text-amber-600" /> : <FileText size={18} />}
             Export TXT
           </button>
           <button
             onClick={downloadPaymentTemplate}
-            className="flex items-center gap-2 rounded-lg border border-emerald-600 bg-white px-4 py-2 text-sm font-medium text-emerald-600 hover:bg-emerald-50"
+            className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
+              importPayLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-emerald-600 bg-white text-emerald-600 hover:bg-emerald-50"
+            }`}
           >
-            <FileDown size={18} />
+            {importPayLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             Template Pembayaran
           </button>
           <div>
-            <input
-              type="file"
-              accept=".xlsx, .xls"
-              ref={fileInputRef}
-              onChange={handleImportPayment}
-              className="hidden"
-            />
+            {!importPayLocked && (
+              <input
+                type="file"
+                accept=".xlsx, .xls"
+                ref={fileInputRef}
+                onChange={handleImportPayment}
+                className="hidden"
+              />
+            )}
             <button
-              onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+              onClick={() => {
+                if (importPayLocked) {
+                  openLicenseModal(
+                    "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                  );
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
+              className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+                importPayLocked
+                  ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  : "bg-emerald-600 text-white hover:bg-emerald-700"
+              }`}
             >
-              <Upload size={18} />
+              {importPayLocked ? <Lock size={16} className="text-amber-600" /> : <Upload size={18} />}
               Import Pembayaran
             </button>
           </div>
@@ -1224,6 +1333,31 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
       {/* Filter Section */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-4">
+        {advFilterLocked ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <Lock size={18} />
+              </div>
+              <div>
+                <p className="text-xs sm:text-sm font-bold text-amber-950">
+                  Filter Lanjutan (Pencarian, Tanggal, Umur & Nominal) Dikunci
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  Panel filter lanjutan sementara dinonaktifkan oleh Developer.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => openLicenseModal("Filter Lanjutan (Tanggal, Umur & Nominal)")}
+              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
+            >
+              Buka / Aktivasi
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Row 1: Search, Status & Reset */}
         <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
           <div className="flex-1 flex items-center gap-2 rounded-lg border border-gray-300 bg-gray-50/50 px-3 py-2 focus-within:border-blue-500 focus-within:bg-white transition-colors">
@@ -1661,6 +1795,8 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
             )}
           </div>
         </div>
+          </>
+        )}
 
         {/* Filter Summary */}
         <div className="flex items-center justify-between text-xs text-gray-500 pt-1 flex-wrap gap-2">
@@ -1717,10 +1853,25 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
               <button
                 type="button"
                 onClick={handleSelectAllFiltered}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 transition-colors ml-1 shadow-2xs"
-                title={isAllFilteredSelected ? "Batalkan pilihan semua faktur" : "Pilih semua faktur yang belum lunas"}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors ml-1 shadow-2xs ${
+                  bulkPayLocked
+                    ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                    : "border-gray-300 bg-white hover:bg-gray-50 text-gray-700"
+                }`}
+                title={
+                  bulkPayLocked
+                    ? "Fitur Pelunasan Massal sedang dikunci"
+                    : isAllFilteredSelected
+                    ? "Batalkan pilihan semua faktur"
+                    : "Pilih semua faktur yang belum lunas"
+                }
               >
-                {isAllFilteredSelected ? (
+                {bulkPayLocked ? (
+                  <>
+                    <Lock size={13} className="text-amber-600" />
+                    <span>Pilih Semua Faktur ({selectableInvoices.length})</span>
+                  </>
+                ) : isAllFilteredSelected ? (
                   <>
                     <CheckSquare size={13} className="text-blue-600" />
                     <span>Batal Pilih Semua</span>
@@ -1884,11 +2035,18 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                             onClick={() => handleToggleSelect(inv.id)}
                             className={cn(
                               "p-1 text-gray-400 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed",
-                              isSelected && "text-blue-600"
+                              isSelected && !bulkPayLocked && "text-blue-600",
+                              bulkPayLocked && inv.status !== "PAID" && "text-amber-500 hover:text-amber-600"
                             )}
                             aria-label={`Pilih faktur ${inv.invoiceNumber}`}
                           >
-                            {isSelected ? <CheckSquare size={20} className="text-blue-600" /> : <Square size={20} />}
+                            {bulkPayLocked && inv.status !== "PAID" ? (
+                              <Lock size={16} />
+                            ) : isSelected ? (
+                              <CheckSquare size={20} className="text-blue-600" />
+                            ) : (
+                              <Square size={20} />
+                            )}
                           </button>
                           <div>
                             <span className="font-extrabold text-gray-900 text-sm block">{inv.invoiceNumber}</span>
@@ -1933,9 +2091,15 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                         </span>
                         <button
                           disabled={inv.status === "PAID"}
-                          onClick={() => onPayFaktur && onPayFaktur(inv)}
-                          className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-2xs hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          onClick={() => handleSinglePayClick(inv)}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-2xs disabled:cursor-not-allowed disabled:opacity-50",
+                            singlePayLocked && inv.status !== "PAID"
+                              ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                              : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                          )}
                         >
+                          {singlePayLocked && inv.status !== "PAID" && <Lock size={12} className="text-amber-600" />}
                           Bayar
                         </button>
                       </div>
@@ -1952,6 +2116,12 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                       <th className="px-4 py-3 font-medium w-12 text-center">
                         <button
                           onClick={() => {
+                            if (bulkPayLocked) {
+                              openLicenseModal(
+                                "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                              );
+                              return;
+                            }
                             const allIds = customerInvoices.filter(i => i.status !== "PAID").map(i => i.id);
                             const isAllSelected = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
                             const newSet = new Set(selectedIds);
@@ -1962,9 +2132,11 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                             }
                             setSelectedIds(newSet);
                           }}
-                          className="text-gray-400 hover:text-blue-600"
+                          className={bulkPayLocked ? "text-amber-500 hover:text-amber-600" : "text-gray-400 hover:text-blue-600"}
                         >
-                          {customerInvoices.filter(i => i.status !== "PAID").length > 0 && customerInvoices.filter(i => i.status !== "PAID").every(i => selectedIds.has(i.id)) ? (
+                          {bulkPayLocked ? (
+                            <Lock size={16} />
+                          ) : customerInvoices.filter(i => i.status !== "PAID").length > 0 && customerInvoices.filter(i => i.status !== "PAID").every(i => selectedIds.has(i.id)) ? (
                             <CheckSquare size={18} className="text-blue-600" />
                           ) : (
                             <Square size={18} />
@@ -1998,10 +2170,17 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                               onClick={() => handleToggleSelect(inv.id)}
                               className={cn(
                                 "text-gray-400 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed",
-                                isSelected && "text-blue-600"
+                                isSelected && !bulkPayLocked && "text-blue-600",
+                                bulkPayLocked && inv.status !== "PAID" && "text-amber-500 hover:text-amber-600"
                               )}
                             >
-                              {isSelected ? <CheckSquare size={18} /> : <Square size={18} />}
+                              {bulkPayLocked && inv.status !== "PAID" ? (
+                                <Lock size={16} />
+                              ) : isSelected ? (
+                                <CheckSquare size={18} />
+                              ) : (
+                                <Square size={18} />
+                              )}
                             </button>
                           </td>
                           <td className="px-4 py-3 font-medium text-gray-900">{inv.invoiceNumber}</td>
@@ -2035,9 +2214,15 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                           <td className="px-4 py-3 text-right">
                             <button
                               disabled={inv.status === "PAID"}
-                              onClick={() => onPayFaktur && onPayFaktur(inv)}
-                              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                              onClick={() => handleSinglePayClick(inv)}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-sm disabled:cursor-not-allowed disabled:opacity-50",
+                                singlePayLocked && inv.status !== "PAID"
+                                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                  : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                              )}
                             >
+                              {singlePayLocked && inv.status !== "PAID" && <Lock size={12} className="text-amber-600" />}
                               Bayar
                             </button>
                           </td>

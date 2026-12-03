@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence, MotionConfig } from "motion/react";
 import { useAppStore } from "./store";
-import { ViewState, Invoice } from "./types";
+import { ViewState, Invoice, AppFeatureKey } from "./types";
 import { Dashboard } from "./components/Dashboard";
 import { InvoiceHistory } from "./components/InvoiceHistory";
 import { BulkInputFaktur } from "./components/BulkInputFaktur";
@@ -14,6 +14,15 @@ import { PaymentHistory } from "./components/PaymentHistory";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { CompanyLogo } from "./components/CompanyLogo";
 import { LiveClockWidget } from "./components/LiveClockWidget";
+import { AppLockScreen, FeatureLockedView } from "./components/AppLockScreen";
+import { AppLoginScreen } from "./components/AppLoginScreen";
+import {
+  LicenseHeaderPill,
+  LicenseSidebarWidget,
+  UserLicenseModal,
+} from "./components/LicenseStatusBanner";
+import { DeveloperPinModal } from "./components/DeveloperPinModal";
+import { DeveloperModeModal } from "./components/DeveloperModeModal";
 import {
   PageTransitionStage,
   RouteProgressSweep,
@@ -26,6 +35,8 @@ import {
 import { NavbarProvider, useNavbar } from "./context/NavbarContext";
 import { ClockProvider, useClock } from "./context/ClockContext";
 import { NotificationProvider, useNotifications } from "./context/NotificationContext";
+import { LicenseProvider, useLicense } from "./context/LicenseContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import {
   LayoutDashboard,
   FilePlus,
@@ -39,6 +50,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Layout,
+  Lock,
+  LogOut,
 } from "lucide-react";
 import { cn } from "./utils";
 
@@ -47,12 +60,53 @@ function AppContent() {
   const store = useAppStore(notifyTransaction);
   const { settings, activeTheme, toggleMinimized, setLayout } = useNavbar();
   const { clockSettings } = useClock();
+  const {
+    isFullyLocked,
+    isFeatureLocked,
+    openDeveloperGate,
+  } = useLicense();
+  const {
+    isAuthLoading,
+    isLoginRequired,
+    shouldShowLoginScreen,
+    logout,
+  } = useAuth();
+  const clockLocked = isFeatureLocked("SETTINGS_CLOCK");
+  const notificationsLocked = isFeatureLocked("UTILITY_NOTIFICATIONS");
+  const pwaLocked = isFeatureLocked("UTILITY_PWA_INSTALL");
   const [view, setView] = useState<ViewState>("DASHBOARD");
   const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
   const [historyInvoice, setHistoryInvoice] = useState<Invoice | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const isFirstViewMount = useRef(true);
+  const footerTapCountRef = useRef(0);
+  const footerLastTapRef = useRef(0);
+
+  const handleHiddenFooterTap = () => {
+    const now = Date.now();
+    if (now - footerLastTapRef.current > 2000) {
+      footerTapCountRef.current = 0;
+    }
+    footerLastTapRef.current = now;
+    footerTapCountRef.current += 1;
+    if (footerTapCountRef.current >= 5) {
+      footerTapCountRef.current = 0;
+      openDeveloperGate();
+    }
+  };
+
+  // Discreet keyboard shortcut (Ctrl+Shift+D / Cmd+Shift+D) for hidden Developer Mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        openDeveloperGate();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openDeveloperGate]);
 
   const companyName = store.companyProfile?.name || "AF Faktur";
   const companyTagline = store.companyProfile?.tagline || "Manajemen Faktur";
@@ -80,18 +134,63 @@ function AppContent() {
     if (appleIcon) appleIcon.href = iconHref;
   }, [companyName, companyTagline, companyIcon]);
 
-  const navigation = [
-    { name: "Dashboard", id: "DASHBOARD" as ViewState, icon: LayoutDashboard },
-    { name: "Input Faktur", id: "BULK_INPUT_INVOICE" as ViewState, icon: FilePlus },
-    { name: "Riwayat Faktur", id: "INVOICE_HISTORY" as ViewState, icon: Files },
-    { name: "Riwayat Pembayaran", id: "PAYMENT_HISTORY" as ViewState, icon: Receipt },
-    { name: "Data Konsumen", id: "CUSTOMERS" as ViewState, icon: Users },
-    { name: "Laporan Jatuh Tempo", id: "REPORTS" as ViewState, icon: PieChart },
-    { name: "Pengaturan", id: "SETTINGS" as ViewState, icon: SettingsIcon },
+  const navigation: {
+    name: string;
+    id: ViewState;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+    featureKey?: AppFeatureKey;
+  }[] = [
+    { name: "Dashboard", id: "DASHBOARD", icon: LayoutDashboard, featureKey: "DASHBOARD" },
+    { name: "Input Faktur", id: "BULK_INPUT_INVOICE", icon: FilePlus, featureKey: "BULK_INPUT_INVOICE" },
+    { name: "Riwayat Faktur", id: "INVOICE_HISTORY", icon: Files, featureKey: "INVOICE_HISTORY" },
+    { name: "Riwayat Pembayaran", id: "PAYMENT_HISTORY", icon: Receipt, featureKey: "PAYMENT_HISTORY" },
+    { name: "Data Konsumen", id: "CUSTOMERS", icon: Users, featureKey: "CUSTOMERS" },
+    { name: "Laporan Jatuh Tempo", id: "REPORTS", icon: PieChart, featureKey: "REPORTS" },
+    { name: "Pengaturan", id: "SETTINGS", icon: SettingsIcon },
   ];
 
-  const currentTitle = navigation.find((n) => n.id === view)?.name || companyName;
+  const currentNav = navigation.find((n) => n.id === view);
+  const currentTitle = currentNav?.name || companyName;
   const isTopbarMode = settings.layout === "topbar";
+
+  if (isFullyLocked) {
+    return (
+      <>
+        <AppLockScreen companyName={companyName} companyIcon={companyIcon} />
+        <DeveloperPinModal />
+        <DeveloperModeModal />
+      </>
+    );
+  }
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-6 gap-3">
+        <CompanyLogo
+          iconUrl={companyIcon}
+          companyName={companyName}
+          className="w-12 h-12 rounded-2xl shadow-sm"
+          alt={companyName}
+        />
+        <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-semibold text-slate-500">Memuat aplikasi...</p>
+      </div>
+    );
+  }
+
+  if (shouldShowLoginScreen) {
+    return (
+      <>
+        <AppLoginScreen
+          companyName={companyName}
+          companyTagline={companyTagline}
+          companyIcon={companyIcon}
+        />
+        <DeveloperPinModal />
+        <DeveloperModeModal />
+      </>
+    );
+  }
 
   return (
     <div
@@ -144,7 +243,19 @@ function AppContent() {
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <NotificationBellButton />
+          <LicenseHeaderPill />
+          {!notificationsLocked && <NotificationBellButton />}
+          {isLoginRequired && (
+            <button
+              type="button"
+              onClick={logout}
+              className={cn("p-2 rounded-xl transition-all shrink-0 text-rose-500", activeTheme.toggleBtnHover)}
+              title="Keluar / Kunci Sesi"
+              aria-label="Keluar Sesi"
+            >
+              <LogOut size={18} />
+            </button>
+          )}
           <button
             onClick={() => setIsSidebarOpen(true)}
             className={cn("p-2 rounded-xl transition-all shrink-0", activeTheme.toggleBtnHover)}
@@ -189,6 +300,7 @@ function AppContent() {
             <nav className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto py-0.5">
               {navigation.map((item) => {
                 const isActive = view === item.id;
+                const locked = item.featureKey ? isFeatureLocked(item.featureKey) : false;
                 return (
                   <button
                     key={item.id}
@@ -196,7 +308,8 @@ function AppContent() {
                     className={cn(
                       "flex items-center gap-2 px-3 py-2 text-xs font-semibold transition-all duration-200 whitespace-nowrap shrink-0",
                       settings.buttonShape,
-                      isActive ? activeTheme.navItemActive : activeTheme.navItemInactive
+                      isActive ? activeTheme.navItemActive : activeTheme.navItemInactive,
+                      locked && "opacity-75"
                     )}
                   >
                     <item.icon
@@ -207,6 +320,7 @@ function AppContent() {
                       )}
                     />
                     <span>{item.name}</span>
+                    {locked && <Lock size={11} className="text-amber-500 shrink-0" />}
                   </button>
                 );
               })}
@@ -214,6 +328,7 @@ function AppContent() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LicenseHeaderPill />
             <button
               onClick={() => setLayout("sidebar")}
               className={cn(
@@ -226,8 +341,23 @@ function AppContent() {
               <Layout size={14} />
               <span>Ganti Sidebar</span>
             </button>
-            <PWAInstallButton />
-            <NotificationBellButton />
+            {!pwaLocked && <PWAInstallButton />}
+            {!notificationsLocked && <NotificationBellButton />}
+            {isLoginRequired && (
+              <button
+                type="button"
+                onClick={logout}
+                className={cn(
+                  "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all whitespace-nowrap text-rose-600",
+                  activeTheme.toggleBtnHover,
+                  activeTheme.sidebarBorder
+                )}
+                title="Keluar / Kunci Sesi Login"
+              >
+                <LogOut size={14} />
+                <span>Keluar</span>
+              </button>
+            )}
           </div>
         </header>
       )}
@@ -333,6 +463,7 @@ function AppContent() {
             {navigation.map((item) => {
               const isActive = view === item.id;
               const isMinimizedDesktop = settings.isMinimized && !isSidebarOpen;
+              const locked = item.featureKey ? isFeatureLocked(item.featureKey) : false;
 
               return (
                 <button
@@ -348,7 +479,8 @@ function AppContent() {
                     isMinimizedDesktop
                       ? "justify-center p-3"
                       : "gap-3 px-3.5 py-2.5 text-sm font-semibold",
-                    isActive ? activeTheme.navItemActive : activeTheme.navItemInactive
+                    isActive ? activeTheme.navItemActive : activeTheme.navItemInactive,
+                    locked && "opacity-80"
                   )}
                 >
                   <item.icon
@@ -359,13 +491,17 @@ function AppContent() {
                     )}
                   />
                   {(!settings.isMinimized || isSidebarOpen) && (
-                    <span className="truncate text-left">{item.name}</span>
+                    <span className="truncate text-left flex-1">{item.name}</span>
+                  )}
+                  {locked && (!settings.isMinimized || isSidebarOpen) && (
+                    <Lock size={13} className="text-amber-500 shrink-0" />
                   )}
 
                   {/* Floating Hover Tooltip when Minimized on Desktop */}
                   {isMinimizedDesktop && (
                     <div className="hidden group-hover:md:flex absolute left-full ml-3 px-2.5 py-1.5 rounded-lg bg-gray-900 text-white text-xs font-semibold whitespace-nowrap shadow-xl z-50 pointer-events-none items-center gap-1.5 border border-gray-700">
                       <span>{item.name}</span>
+                      {locked && <Lock size={11} className="text-amber-400" />}
                     </div>
                   )}
                 </button>
@@ -377,7 +513,8 @@ function AppContent() {
           <div className={cn("p-3 border-t transition-colors", activeTheme.sidebarBorder)}>
             {!settings.isMinimized || isSidebarOpen ? (
               <div className="space-y-2">
-                <PWAInstallButton />
+                <LicenseSidebarWidget />
+                {!pwaLocked && <PWAInstallButton />}
                 <div className="hidden md:flex items-center justify-between px-1 text-[10px] text-gray-400">
                   <span className="truncate">Tema: {activeTheme.name}</span>
                   <button
@@ -387,23 +524,29 @@ function AppContent() {
                     Ubah Gaya
                   </button>
                 </div>
-                <div className="px-1 text-[10px] text-gray-400/80 flex items-center justify-between border-t border-gray-200/40 pt-1.5">
+                <div
+                  onClick={handleHiddenFooterTap}
+                  className="px-1 text-[10px] text-gray-400/80 flex items-center justify-between border-t border-gray-200/40 pt-1.5 select-none cursor-default"
+                >
                   <span>© 2026 Denuda</span>
                   <span className="font-medium text-gray-500">v2.5 Pro</span>
                 </div>
               </div>
             ) : (
-              <button
-                onClick={toggleMinimized}
-                className={cn(
-                  "w-full flex items-center justify-center p-2 rounded-lg transition-colors",
-                  activeTheme.toggleBtnHover
-                )}
-                title="Perbesar Navbar (Expand)"
-                aria-label="Perbesar Navbar"
-              >
-                <PanelLeftOpen size={18} />
-              </button>
+              <div className="space-y-2">
+                <LicenseSidebarWidget minimized />
+                <button
+                  onClick={toggleMinimized}
+                  className={cn(
+                    "w-full flex items-center justify-center p-2 rounded-lg transition-colors",
+                    activeTheme.toggleBtnHover
+                  )}
+                  title="Perbesar Navbar (Expand)"
+                  aria-label="Perbesar Navbar"
+                >
+                  <PanelLeftOpen size={18} />
+                </button>
+              </div>
             )}
           </div>
         </aside>
@@ -475,71 +618,111 @@ function AppContent() {
             )}
 
             <div className="flex items-center gap-2.5 shrink-0 ml-auto">
-              <NotificationBellButton />
+              <LicenseHeaderPill />
+              {!notificationsLocked && <NotificationBellButton />}
+              {isLoginRequired && (
+                <button
+                  type="button"
+                  onClick={logout}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all whitespace-nowrap text-rose-600",
+                    activeTheme.toggleBtnHover,
+                    activeTheme.sidebarBorder
+                  )}
+                  title="Keluar / Kunci Sesi Login"
+                >
+                  <LogOut size={14} />
+                  <span>Keluar</span>
+                </button>
+              )}
             </div>
           </header>
         )}
 
         <div className="w-full max-w-7xl mx-auto px-3 sm:px-5 md:px-6 lg:px-8 py-3 sm:py-5 md:py-6">
-          {clockSettings.showClock && (
+          {clockSettings.showClock && !clockLocked && (
             <LiveClockWidget className="mb-4 sm:mb-5" />
           )}
 
           <PageTransitionStage view={view}>
             {view === "DASHBOARD" && (
-              <Dashboard invoices={store.invoices} />
+              isFeatureLocked("DASHBOARD") ? (
+                <FeatureLockedView featureName="Dashboard Ringkasan" />
+              ) : (
+                <Dashboard invoices={store.invoices} />
+              )
             )}
 
             {view === "INVOICE_HISTORY" && (
-              <InvoiceHistory
-                invoices={store.invoices}
-                customers={store.customers}
-                onDelete={store.deleteInvoice}
-                onViewHistory={(invoice) => setHistoryInvoice(invoice)}
-                onEdit={store.editInvoice}
-              />
+              isFeatureLocked("INVOICE_HISTORY") ? (
+                <FeatureLockedView featureName="Riwayat Faktur" />
+              ) : (
+                <InvoiceHistory
+                  invoices={store.invoices}
+                  customers={store.customers}
+                  onDelete={store.deleteInvoice}
+                  onViewHistory={(invoice) => setHistoryInvoice(invoice)}
+                  onEdit={store.editInvoice}
+                />
+              )
             )}
 
             {view === "BULK_INPUT_INVOICE" && (
-              <BulkInputFaktur
-                customers={store.customers}
-                existingInvoiceNumbers={store.invoices.map((i) => i.invoiceNumber.toLowerCase())}
-                onSave={(invoices) => {
-                  store.addInvoices(invoices);
-                  setView("DASHBOARD");
-                }}
-                onCancel={() => setView("DASHBOARD")}
-              />
+              isFeatureLocked("BULK_INPUT_INVOICE") ? (
+                <FeatureLockedView featureName="Input Faktur Baru" />
+              ) : (
+                <BulkInputFaktur
+                  customers={store.customers}
+                  existingInvoiceNumbers={store.invoices.map((i) => i.invoiceNumber.toLowerCase())}
+                  onSave={(invoices) => {
+                    store.addInvoices(invoices);
+                    setView("DASHBOARD");
+                  }}
+                  onCancel={() => setView("DASHBOARD")}
+                />
+              )
             )}
 
             {view === "CUSTOMERS" && (
-              <Customers
-                customers={store.customers}
-                invoices={store.invoices}
-                onAdd={store.addCustomer}
-                onAddBulk={store.addCustomers}
-                onUpdate={store.updateCustomer}
-                onDelete={store.deleteCustomer}
-                onSyncFromInvoices={store.syncCustomersFromInvoices}
-              />
+              isFeatureLocked("CUSTOMERS") ? (
+                <FeatureLockedView featureName="Data Konsumen" />
+              ) : (
+                <Customers
+                  customers={store.customers}
+                  invoices={store.invoices}
+                  onAdd={store.addCustomer}
+                  onAddBulk={store.addCustomers}
+                  onUpdate={store.updateCustomer}
+                  onDelete={store.deleteCustomer}
+                  onSyncFromInvoices={store.syncCustomersFromInvoices}
+                />
+              )
             )}
 
             {view === "PAYMENT_HISTORY" && (
-              <PaymentHistory
-                invoices={store.invoices}
-                onEditPayment={store.editPayment}
-                onDeletePayment={store.deletePayment}
-              />
+              isFeatureLocked("PAYMENT_HISTORY") ? (
+                <FeatureLockedView featureName="Riwayat Pembayaran" />
+              ) : (
+                <PaymentHistory
+                  invoices={store.invoices}
+                  onEditPayment={store.editPayment}
+                  onDeletePayment={store.deletePayment}
+                />
+              )
             )}
 
             {view === "REPORTS" && (
-              <Reports
-                invoices={store.invoices}
-                customers={store.customers}
-                companyProfile={store.companyProfile}
-                onPayFaktur={(invoice) => setPaymentInvoice(invoice)}
-                onBulkPay={(payments) => store.addBulkPayments(payments)}
-              />
+              isFeatureLocked("REPORTS") ? (
+                <FeatureLockedView featureName="Laporan Jatuh Tempo" />
+              ) : (
+                <Reports
+                  invoices={store.invoices}
+                  customers={store.customers}
+                  companyProfile={store.companyProfile}
+                  onPayFaktur={(invoice) => setPaymentInvoice(invoice)}
+                  onBulkPay={(payments) => store.addBulkPayments(payments)}
+                />
+              )
             )}
 
             {view === "SETTINGS" && (
@@ -638,12 +821,21 @@ function AppContent() {
       </nav>
 
       {/* Live 3D Floating Transaction Notifications & Slide-over Notification Center */}
-      <NotificationToastStack />
-      <NotificationDrawer
-        companyName={companyName}
-        companyIcon={companyIcon}
-        onNavigate={(target) => setView(target)}
-      />
+      {!notificationsLocked && (
+        <>
+          <NotificationToastStack />
+          <NotificationDrawer
+            companyName={companyName}
+            companyIcon={companyIcon}
+            onNavigate={(target) => setView(target)}
+          />
+        </>
+      )}
+
+      {/* Licensing & Hidden Developer Gate Modals */}
+      <UserLicenseModal />
+      <DeveloperPinModal />
+      <DeveloperModeModal />
     </div>
   );
 }
@@ -651,13 +843,17 @@ function AppContent() {
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
-      <NavbarProvider>
-        <ClockProvider>
-          <NotificationProvider>
-            <AppContent />
-          </NotificationProvider>
-        </ClockProvider>
-      </NavbarProvider>
+      <LicenseProvider>
+        <AuthProvider>
+          <NavbarProvider>
+            <ClockProvider>
+              <NotificationProvider>
+                <AppContent />
+              </NotificationProvider>
+            </ClockProvider>
+          </NavbarProvider>
+        </AuthProvider>
+      </LicenseProvider>
     </MotionConfig>
   );
 }

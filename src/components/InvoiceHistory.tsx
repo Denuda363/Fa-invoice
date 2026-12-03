@@ -20,12 +20,15 @@ import {
   Wallet,
   Receipt,
   Filter,
+  Lock,
 } from "lucide-react";
 import { format, differenceInDays } from "date-fns";
 import { id } from "date-fns/locale";
 import * as XLSX from "xlsx-js-style";
 import { CustomerSelect } from "./CustomerSelect";
 import { Pagination } from "./Pagination";
+import { useLicense } from "../context/LicenseContext";
+import { FeatureLockedView } from "./AppLockScreen";
 
 export interface CustomerInvoiceStat {
   customerName: string;
@@ -62,6 +65,14 @@ export function InvoiceHistory({
   onViewHistory,
   onEdit,
 }: InvoiceHistoryProps) {
+  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const searchFilterLocked = isFeatureLocked("INVOICE_SEARCH_FILTER");
+  const editLocked = isFeatureLocked("INVOICE_EDIT");
+  const deleteLocked = isFeatureLocked("INVOICE_DELETE");
+  const viewHistoryLocked = isFeatureLocked("INVOICE_VIEW_PAYMENT_HISTORY");
+  const customerRekapLocked = isFeatureLocked("INVOICE_CUSTOMER_REKAP_TAB");
+  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
+
   const [activeTab, setActiveTab] = useState<"INVOICES" | "CUSTOMERS">("INVOICES");
 
   // Shared Date Range Filter for both tabs
@@ -346,6 +357,12 @@ export function InvoiceHistory({
 
   // Edit actions
   const handleEditClick = (inv: Invoice) => {
+    if (editLocked) {
+      openLicenseModal(
+        "Fitur Edit Data Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     setEditingId(inv.id);
     setEditInvoiceNumber(inv.invoiceNumber);
     setEditCustomerName(inv.customerName);
@@ -355,6 +372,12 @@ export function InvoiceHistory({
   };
 
   const handleSaveEdit = (id: string) => {
+    if (editLocked) {
+      openLicenseModal(
+        "Fitur Edit Data Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (!editInvoiceNumber || !editCustomerName || !editDate || !editDueDate || editTotalAmount === "") {
       alert("Harap isi semua bidang");
       return;
@@ -394,13 +417,35 @@ export function InvoiceHistory({
   };
 
   const handleDelete = (id: string) => {
+    if (deleteLocked) {
+      openLicenseModal(
+        "Fitur Hapus Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (window.confirm("Apakah Anda yakin ingin menghapus faktur ini?")) {
       onDelete(id);
     }
   };
 
+  const handleViewHistoryClick = (inv: Invoice) => {
+    if (viewHistoryLocked) {
+      openLicenseModal(
+        "Fitur Detail Riwayat Pembayaran per Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
+    onViewHistory?.(inv);
+  };
+
   // Switch to Invoice List filtered by customer
   const handleFilterByCustomer = (customerName: string) => {
+    if (searchFilterLocked) {
+      openLicenseModal(
+        "Fitur Cari & Filter Faktur per Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     setSelectedCustomer(customerName);
     setSearchTerm("");
     setCurrentPage(1);
@@ -409,6 +454,12 @@ export function InvoiceHistory({
 
   // Export Excel with 2 detailed sheets
   const exportExcel = () => {
+    if (exportExcelLocked) {
+      openLicenseModal(
+        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const wb = XLSX.utils.book_new();
 
     const borderStyle = {
@@ -652,10 +703,18 @@ export function InvoiceHistory({
         <div className="flex gap-2 flex-wrap items-center">
           <button
             onClick={exportExcel}
-            className="flex items-center gap-2 rounded-xl border border-blue-600 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50 transition-colors shadow-2xs"
-            title="Download file Excel 2 sheet: Daftar Faktur & Rekap Total Tagihan per Konsumen"
+            className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors shadow-2xs ${
+              exportExcelLocked
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-blue-600 bg-white text-blue-700 hover:bg-blue-50"
+            }`}
+            title={
+              exportExcelLocked
+                ? "Fitur Ekspor Excel sedang dikunci"
+                : "Download file Excel 2 sheet: Daftar Faktur & Rekap Total Tagihan per Konsumen"
+            }
           >
-            <FileDown size={18} />
+            {exportExcelLocked ? <Lock size={16} className="text-amber-600" /> : <FileDown size={18} />}
             <span>Export Excel Faktur</span>
           </button>
         </div>
@@ -769,7 +828,11 @@ export function InvoiceHistory({
                 : "bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-900"
             }`}
           >
-            <Users size={16} />
+            {customerRekapLocked ? (
+              <Lock size={15} className={activeTab === "CUSTOMERS" ? "text-amber-200" : "text-amber-500"} />
+            ) : (
+              <Users size={16} />
+            )}
             <span>Total Tagihan per Konsumen</span>
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -825,6 +888,30 @@ export function InvoiceHistory({
       {activeTab === "INVOICES" && (
         <div className="space-y-4">
           {/* Filters Bar */}
+          {searchFilterLocked ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Lock size={18} />
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-amber-950">
+                    Cari, Filter Konsumen, Status & Tanggal Faktur Dikunci
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Daftar faktur tetap tampil, namun bilah pencarian dan filter sementara dinonaktifkan oleh Developer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLicenseModal("Cari, Filter Konsumen, Status & Tanggal Faktur")}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
+              >
+                Buka / Aktivasi
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3 bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
             <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
               {/* Search Input */}
@@ -997,6 +1084,7 @@ export function InvoiceHistory({
               </div>
             </div>
           </div>
+          )}
 
           {/* Transaction Summary Counter */}
           <div className="flex items-center justify-between text-xs text-gray-500 px-1">
@@ -1171,23 +1259,35 @@ export function InvoiceHistory({
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
                       {onViewHistory && inv.payments.length > 0 && (
                         <button
-                          onClick={() => onViewHistory(inv)}
-                          className="flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                          onClick={() => handleViewHistoryClick(inv)}
+                          className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                            viewHistoryLocked
+                              ? "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                              : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                          }`}
                         >
-                          <List size={14} /> Riwayat ({inv.payments.length})
+                          {viewHistoryLocked ? <Lock size={13} /> : <List size={14} />} Riwayat ({inv.payments.length})
                         </button>
                       )}
                       <button
                         onClick={() => handleEditClick(inv)}
-                        className="flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                          editLocked
+                            ? "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                            : "bg-blue-50 text-blue-700 hover:bg-blue-100"
+                        }`}
                       >
-                        <Edit2 size={14} /> Edit
+                        {editLocked ? <Lock size={13} /> : <Edit2 size={14} />} Edit
                       </button>
                       <button
                         onClick={() => handleDelete(inv.id)}
-                        className="flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-100"
+                        className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                          deleteLocked
+                            ? "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                            : "bg-red-50 text-red-600 hover:bg-red-100"
+                        }`}
                       >
-                        <Trash2 size={14} /> Hapus
+                        {deleteLocked ? <Lock size={13} /> : <Trash2 size={14} />} Hapus
                       </button>
                     </div>
                   </div>
@@ -1381,26 +1481,38 @@ export function InvoiceHistory({
                               <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                                 {onViewHistory && inv.payments.length > 0 && (
                                   <button
-                                    onClick={() => onViewHistory(inv)}
-                                    className="rounded p-1.5 text-indigo-600 hover:bg-indigo-50 transition-colors"
-                                    title="Riwayat Pembayaran"
+                                    onClick={() => handleViewHistoryClick(inv)}
+                                    className={`rounded p-1.5 transition-colors ${
+                                      viewHistoryLocked
+                                        ? "text-amber-600 hover:bg-amber-50"
+                                        : "text-indigo-600 hover:bg-indigo-50"
+                                    }`}
+                                    title={viewHistoryLocked ? "Detail Riwayat Pembayaran terkunci" : "Riwayat Pembayaran"}
                                   >
-                                    <List size={16} />
+                                    {viewHistoryLocked ? <Lock size={15} /> : <List size={16} />}
                                   </button>
                                 )}
                                 <button
                                   onClick={() => handleEditClick(inv)}
-                                  className="rounded p-1.5 text-blue-600 hover:bg-blue-50 transition-colors"
-                                  title="Edit"
+                                  className={`rounded p-1.5 transition-colors ${
+                                    editLocked
+                                      ? "text-amber-600 hover:bg-amber-50"
+                                      : "text-blue-600 hover:bg-blue-50"
+                                  }`}
+                                  title={editLocked ? "Fitur Edit Faktur terkunci" : "Edit"}
                                 >
-                                  <Edit2 size={16} />
+                                  {editLocked ? <Lock size={15} /> : <Edit2 size={16} />}
                                 </button>
                                 <button
                                   onClick={() => handleDelete(inv.id)}
-                                  className="rounded p-1.5 text-red-600 hover:bg-red-50 transition-colors"
-                                  title="Hapus"
+                                  className={`rounded p-1.5 transition-colors ${
+                                    deleteLocked
+                                      ? "text-amber-600 hover:bg-amber-50"
+                                      : "text-red-600 hover:bg-red-50"
+                                  }`}
+                                  title={deleteLocked ? "Fitur Hapus Faktur terkunci" : "Hapus"}
                                 >
-                                  <Trash2 size={16} />
+                                  {deleteLocked ? <Lock size={15} /> : <Trash2 size={16} />}
                                 </button>
                               </td>
                             </>
@@ -1433,8 +1545,35 @@ export function InvoiceHistory({
       {/* TAB 2: TOTAL TAGIHAN PER KONSUMEN                                         */}
       {/* ========================================================================= */}
       {activeTab === "CUSTOMERS" && (
+        customerRekapLocked ? (
+          <FeatureLockedView featureName="Rekap Total Tagihan per Konsumen" />
+        ) : (
         <div className="space-y-4">
           {/* Customer Date Range & Filter Toolbar */}
+          {searchFilterLocked ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Lock size={18} />
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-amber-950">
+                    Cari, Urutkan & Filter Rentang Tanggal Dikunci
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLicenseModal("Cari, Filter Konsumen, Status & Tanggal Faktur")}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
+              >
+                Buka / Aktivasi
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3 bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
             {/* Top row: Search, Sort & Toggle */}
             <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
@@ -1586,6 +1725,7 @@ export function InvoiceHistory({
               </div>
             </div>
           </div>
+          )}
 
           {/* Active Date Banner Notification */}
           {isPeriodActive && (
@@ -1858,6 +1998,7 @@ export function InvoiceHistory({
             itemName="konsumen"
           />
         </div>
+        )
       )}
     </div>
   );

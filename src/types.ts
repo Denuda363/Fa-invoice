@@ -124,4 +124,182 @@ export interface NotificationPreferences {
   soundEnabled: boolean;
 }
 
+export type AppFeatureKey =
+  // Dashboard
+  | "DASHBOARD"
+  | "DASHBOARD_KPI"
+  | "DASHBOARD_CHART"
+  // Input Faktur
+  | "BULK_INPUT_INVOICE"
+  | "BULK_INPUT_SAVE"
+  | "BULK_INPUT_ADD_GROUP"
+  | "BULK_INPUT_TERMIN"
+  | "BULK_INPUT_EXCEL_IMPORT"
+  // Riwayat Faktur
+  | "INVOICE_HISTORY"
+  | "INVOICE_SEARCH_FILTER"
+  | "INVOICE_EDIT"
+  | "INVOICE_DELETE"
+  | "INVOICE_VIEW_PAYMENT_HISTORY"
+  | "INVOICE_CUSTOMER_REKAP_TAB"
+  // Riwayat Pembayaran
+  | "PAYMENT_HISTORY"
+  | "PAYMENT_SEARCH_FILTER"
+  | "PAYMENT_EDIT"
+  | "PAYMENT_DELETE"
+  | "PAYMENT_CUSTOMER_REKAP_TAB"
+  // Data Konsumen & Analitik
+  | "CUSTOMERS"
+  | "CUSTOMER_ADD"
+  | "CUSTOMER_EDIT"
+  | "CUSTOMER_DELETE"
+  | "CUSTOMER_IMPORT_SYNC"
+  | "CUSTOMER_ANALYTICS"
+  // Laporan Jatuh Tempo & Pelunasan
+  | "REPORTS"
+  | "REPORTS_ADVANCED_FILTER"
+  | "REPORT_SINGLE_PAY"
+  | "REPORT_BULK_PAY"
+  | "REPORT_IMPORT_PAYMENT"
+  // Ekspor & Cetak Dokumen
+  | "EXPORT_PRINT"
+  | "EXPORT_EXCEL"
+  | "EXPORT_PDF"
+  | "EXPORT_TXT"
+  // Pengaturan & Utilitas Sistem
+  | "SETTINGS_APPEARANCE"
+  | "SETTINGS_COMPANY_PROFILE"
+  | "SETTINGS_THEME_LAYOUT"
+  | "SETTINGS_CLOCK"
+  | "SETTINGS_DATA"
+  | "SETTINGS_BACKUP_JSON"
+  | "SETTINGS_BACKUP_EXCEL"
+  | "SETTINGS_RESET_DUE_DATES"
+  | "SETTINGS_RESET_DATA"
+  | "SETTINGS_GUIDE"
+  | "SETTINGS_LOGIN_TOGGLE"
+  | "SETTINGS_LOGIN_USERNAME"
+  | "UTILITY_NOTIFICATIONS"
+  | "UTILITY_PWA_INSTALL";
+
+export type LockMode = "none" | "partial" | "all";
+export type DurationUnit =
+  | "seconds"
+  | "minutes"
+  | "hours"
+  | "days"
+  | "weeks"
+  | "months"
+  | "years";
+
+export interface LicenseStatus {
+  isLifetime: boolean;
+  expiresAt: string | null;
+  activatedAt: string | null;
+  lastActivatedCode: string | null;
+  planLabel: string | null;
+  durationDays: number | null;
+  durationUnit?: DurationUnit | null;
+  durationValue?: number | null;
+}
+
+export interface ActivationPricingPlan {
+  id: string;
+  name: string;
+  durationType: "timed" | "lifetime";
+  durationDays: number;
+  durationUnit?: DurationUnit;
+  durationValue?: number;
+  basePrice: number;
+  discountPercent: number;
+  promoLabel: string;
+  description: string;
+  isPopular: boolean;
+  isActive: boolean;
+}
+
+export interface GlobalPromoConfig {
+  active: boolean;
+  title: string;
+  badge: string;
+  discountPercent: number;
+  endDate: string;
+  note: string;
+}
+
+export interface DeveloperContactConfig {
+  displayName: string;
+  email: string;
+  whatsapp: string;
+  paymentNote: string;
+}
+
+export interface DeveloperLicenseConfig {
+  lockMode: LockMode;
+  lockedFeatures: AppFeatureKey[];
+  lockMessage: string;
+  licenseStatus: LicenseStatus;
+  pricingPlans: ActivationPricingPlan[];
+  globalPromo: GlobalPromoConfig;
+  developerContact: DeveloperContactConfig;
+  autoFulfillOrders?: boolean;
+  customPinHash: string | null;
+  updatedAt: string;
+}
+
+export type ActivationCodeStatus = "UNUSED" | "USED" | "REVOKED";
+
+export interface ActivationCodeRecord {
+  id: string;
+  code: string;
+  durationType: "timed" | "lifetime";
+  durationDays: number;
+  durationUnit?: DurationUnit;
+  durationValue?: number;
+  planName: string;
+  basePrice: number;
+  discountPercent: number;
+  finalPrice: number;
+  promoNote: string;
+  buyerNote: string;
+  status: ActivationCodeStatus;
+  createdAt: string;
+  usedAt: string | null;
+  activatedExpiresAt: string | null;
+}
+
+export type ActivationOrderStatus = "PENDING" | "APPROVED" | "REJECTED";
+
+export interface ActivationOrder {
+  id: string;
+  orderNumber: string;
+  planId: string;
+  planName: string;
+  durationType: "timed" | "lifetime";
+  durationDays: number;
+  durationUnit: DurationUnit;
+  durationValue: number;
+  basePrice: number;
+  discountPercent: number;
+  finalPrice: number;
+  promoNote: string;
+  buyerName: string;
+  buyerWhatsapp: string;
+  buyerEmail: string;
+  paymentMethod: string;
+  paymentNote: string;
+  status: ActivationOrderStatus;
+  issuedCode: string | null;
+  adminNote: string;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface AppAuthConfig {
+  enabled: boolean;
+  username: string;
+  passwordHash: string | null;
+  passwordSalt: string | null;
+  updatedAt: string;
+}
 

@@ -19,11 +19,14 @@ import {
   RotateCcw,
   Layers,
   FileSpreadsheet,
+  Lock,
 } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
 import { CustomerAnalytics } from "./CustomerAnalytics";
 import { formatCurrency } from "../utils";
 import { Pagination } from "./Pagination";
+import { useLicense } from "../context/LicenseContext";
+import { FeatureLockedView } from "./AppLockScreen";
 
 interface CustomersProps {
   customers: Customer[];
@@ -36,6 +39,13 @@ interface CustomersProps {
 }
 
 export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate, onDelete, onSyncFromInvoices }: CustomersProps) {
+  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const addLocked = isFeatureLocked("CUSTOMER_ADD");
+  const editLocked = isFeatureLocked("CUSTOMER_EDIT");
+  const deleteLocked = isFeatureLocked("CUSTOMER_DELETE");
+  const importSyncLocked = isFeatureLocked("CUSTOMER_IMPORT_SYNC");
+  const analyticsLocked = isFeatureLocked("CUSTOMER_ANALYTICS");
+
   const [activeTab, setActiveTab] = useState<"TABLE" | "ANALYTICS">("TABLE");
   const [analyticsCustomerId, setAnalyticsCustomerId] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState("");
@@ -71,6 +81,12 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
   }, [invoices]);
 
   const openCustomerAnalytics = (customerId: string) => {
+    if (analyticsLocked) {
+      openLicenseModal(
+        "Fitur Grafik & Tren Analitik Konsumen (MoM) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     setAnalyticsCustomerId(customerId);
     setActiveTab("ANALYTICS");
   };
@@ -184,6 +200,18 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
   };
 
   const openModal = (customer?: Customer) => {
+    if (customer && editLocked) {
+      openLicenseModal(
+        "Fitur Edit Konsumen & Pisah Sheet Excel sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
+    if (!customer && addLocked) {
+      openLicenseModal(
+        "Fitur Tambah Konsumen Baru sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     if (customer) {
       setEditingCustomer(customer);
       setFormData({
@@ -197,6 +225,18 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
       setFormData({ name: "", phone: "", address: "", exportSeparateSheet: false });
     }
     setIsModalOpen(true);
+  };
+
+  const handleDeleteCustomer = (id: string) => {
+    if (deleteLocked) {
+      openLicenseModal(
+        "Fitur Hapus Data Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
+    if (window.confirm("Apakah Anda yakin ingin menghapus konsumen ini?")) {
+      onDelete(id);
+    }
   };
 
   const closeModal = () => {
@@ -217,6 +257,12 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
   };
 
   const downloadTemplate = () => {
+    if (importSyncLocked) {
+      openLicenseModal(
+        "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      return;
+    }
     const aoa = [
       ["NAMA KONSUMEN", "NO HP", "ALAMAT", "PISAH SHEET (TRUE/FALSE)"],
       ["CV Bintang Terang", "08123456789", "Jl. Raya Cikarang No 1", "TRUE"],
@@ -229,6 +275,13 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
   };
 
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (importSyncLocked) {
+      openLicenseModal(
+        "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      );
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
@@ -328,7 +381,7 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                 : "text-gray-600 hover:text-gray-900"
             }`}
           >
-            <BarChart2 size={16} />
+            {analyticsLocked ? <Lock size={14} className="text-amber-500" /> : <BarChart2 size={16} />}
             <span>Grafik & Tren</span>
             <span className="text-[11px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full font-bold">
               MoM
@@ -339,12 +392,16 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
 
       {/* RENDER VIEW: ANALYTICS */}
       {activeTab === "ANALYTICS" ? (
-        <CustomerAnalytics
-          customers={customers}
-          invoices={invoices}
-          initialCustomerId={analyticsCustomerId}
-          onBackToTable={() => setActiveTab("TABLE")}
-        />
+        analyticsLocked ? (
+          <FeatureLockedView featureName="Grafik & Tren Analitik Konsumen (MoM)" />
+        ) : (
+          <CustomerAnalytics
+            customers={customers}
+            invoices={invoices}
+            initialCustomerId={analyticsCustomerId}
+            onBackToTable={() => setActiveTab("TABLE")}
+          />
+        )
       ) : (
         /* RENDER VIEW: TABLE & MANAGEMENT */
         <>
@@ -436,41 +493,75 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
               <div className="flex gap-2 flex-wrap items-center">
                 <button
                   onClick={downloadTemplate}
-                  className="flex items-center gap-1.5 rounded-xl border border-emerald-600/70 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors shadow-2xs"
+                  className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold transition-colors shadow-2xs ${
+                    importSyncLocked
+                      ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      : "border-emerald-600/70 bg-white text-emerald-700 hover:bg-emerald-50"
+                  }`}
                 >
-                  <FileDown size={16} />
+                  {importSyncLocked ? <Lock size={15} className="text-amber-600" /> : <FileDown size={16} />}
                   <span>Template</span>
                 </button>
                 <div>
-                  <input
-                    type="file"
-                    accept=".xlsx, .xls"
-                    ref={fileInputRef}
-                    onChange={handleImportExcel}
-                    className="hidden"
-                  />
+                  {!importSyncLocked && (
+                    <input
+                      type="file"
+                      accept=".xlsx, .xls"
+                      ref={fileInputRef}
+                      onChange={handleImportExcel}
+                      className="hidden"
+                    />
+                  )}
                   <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-colors shadow-2xs"
+                    onClick={() => {
+                      if (importSyncLocked) {
+                        openLicenseModal(
+                          "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                        );
+                        return;
+                      }
+                      fileInputRef.current?.click();
+                    }}
+                    className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors shadow-2xs ${
+                      importSyncLocked
+                        ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        : "bg-emerald-600 text-white hover:bg-emerald-700"
+                    }`}
                   >
-                    <Upload size={16} />
+                    {importSyncLocked ? <Lock size={15} className="text-amber-600" /> : <Upload size={16} />}
                     <span>Import</span>
                   </button>
                 </div>
                 {onSyncFromInvoices && (
                   <button
-                    onClick={onSyncFromInvoices}
-                    className="flex items-center gap-1.5 rounded-xl border border-blue-600/70 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-blue-700 hover:bg-blue-50 transition-colors shadow-2xs"
+                    onClick={() => {
+                      if (importSyncLocked) {
+                        openLicenseModal(
+                          "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                        );
+                        return;
+                      }
+                      onSyncFromInvoices();
+                    }}
+                    className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold transition-colors shadow-2xs ${
+                      importSyncLocked
+                        ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        : "border-blue-600/70 bg-white text-blue-700 hover:bg-blue-50"
+                    }`}
                   >
-                    <RefreshCcw size={16} />
+                    {importSyncLocked ? <Lock size={15} className="text-amber-600" /> : <RefreshCcw size={16} />}
                     <span>Sync Faktur</span>
                   </button>
                 )}
                 <button
                   onClick={() => openModal()}
-                  className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 transition-colors shadow-2xs"
+                  className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors shadow-2xs ${
+                    addLocked
+                      ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      : "bg-blue-600 text-white hover:bg-blue-700"
+                  }`}
                 >
-                  <Plus size={16} />
+                  {addLocked ? <Lock size={15} className="text-amber-600" /> : <Plus size={16} />}
                   <span>Tambah Konsumen</span>
                 </button>
               </div>
@@ -610,10 +701,14 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                       </div>
                       <button
                         onClick={() => openCustomerAnalytics(c.id)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100"
-                        title="Lihat Grafik"
+                        className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          analyticsLocked
+                            ? "text-amber-700 bg-amber-50 hover:bg-amber-100"
+                            : "text-blue-700 bg-blue-50 hover:bg-blue-100"
+                        }`}
+                        title={analyticsLocked ? "Fitur Grafik & Tren terkunci" : "Lihat Grafik"}
                       >
-                        <BarChart2 size={14} />
+                        {analyticsLocked ? <Lock size={13} /> : <BarChart2 size={14} />}
                         <span>Grafik</span>
                       </button>
                     </div>
@@ -659,19 +754,23 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
                       <button
                         onClick={() => openModal(c)}
-                        className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                        className={`flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          editLocked
+                            ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                            : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                        }`}
                       >
-                        <Edit2 size={13} /> Edit
+                        {editLocked ? <Lock size={13} /> : <Edit2 size={13} />} Edit
                       </button>
                       <button
-                        onClick={() => {
-                          if (window.confirm("Apakah Anda yakin ingin menghapus konsumen ini?")) {
-                            onDelete(c.id);
-                          }
-                        }}
-                        className="flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-100"
+                        onClick={() => handleDeleteCustomer(c.id)}
+                        className={`flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          deleteLocked
+                            ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                            : "border-red-200 bg-red-50 text-red-600 hover:bg-red-100"
+                        }`}
                       >
-                        <Trash2 size={13} /> Hapus
+                        {deleteLocked ? <Lock size={13} /> : <Trash2 size={13} />} Hapus
                       </button>
                     </div>
                   </div>
@@ -767,29 +866,41 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                             <div className="flex justify-end items-center gap-1.5">
                               <button
                                 onClick={() => openCustomerAnalytics(c.id)}
-                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 transition-colors"
-                                title="Lihat Grafik Perbandingan Pembayaran vs Utang & Tren Bulan ke Bulan"
+                                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                  analyticsLocked
+                                    ? "text-amber-700 bg-amber-50 hover:bg-amber-100"
+                                    : "text-blue-700 bg-blue-50 hover:bg-blue-100"
+                                }`}
+                                title={
+                                  analyticsLocked
+                                    ? "Fitur Grafik & Tren terkunci"
+                                    : "Lihat Grafik Perbandingan Pembayaran vs Utang & Tren Bulan ke Bulan"
+                                }
                               >
-                                <BarChart2 size={14} />
+                                {analyticsLocked ? <Lock size={13} /> : <BarChart2 size={14} />}
                                 <span>Grafik & Tren</span>
                               </button>
                               <button
                                 onClick={() => openModal(c)}
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-blue-600"
-                                title="Edit"
+                                className={`rounded p-1.5 transition-colors ${
+                                  editLocked
+                                    ? "text-amber-600 hover:bg-amber-50"
+                                    : "text-gray-500 hover:bg-gray-100 hover:text-blue-600"
+                                }`}
+                                title={editLocked ? "Fitur Edit Konsumen terkunci" : "Edit"}
                               >
-                                <Edit2 size={16} />
+                                {editLocked ? <Lock size={15} /> : <Edit2 size={16} />}
                               </button>
                               <button
-                                onClick={() => {
-                                  if (window.confirm("Apakah Anda yakin ingin menghapus konsumen ini?")) {
-                                    onDelete(c.id);
-                                  }
-                                }}
-                                className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-red-600"
-                                title="Hapus"
+                                onClick={() => handleDeleteCustomer(c.id)}
+                                className={`rounded p-1.5 transition-colors ${
+                                  deleteLocked
+                                    ? "text-amber-600 hover:bg-amber-50"
+                                    : "text-gray-500 hover:bg-gray-100 hover:text-red-600"
+                                }`}
+                                title={deleteLocked ? "Fitur Hapus Konsumen terkunci" : "Hapus"}
                               >
-                                <Trash2 size={16} />
+                                {deleteLocked ? <Lock size={15} /> : <Trash2 size={16} />}
                               </button>
                             </div>
                           </td>

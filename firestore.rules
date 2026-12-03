@@ -4,8 +4,364 @@ service cloud.firestore {
     match /{document=**} {
       allow read, write: if false;
     }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 64 && id.matches('^[A-Za-z0-9_\\-]+$');
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidNumber(val) {
+      return val is int || val is float;
+    }
+
+    function isValidDeveloperLicense(data) {
+      return data.keys().hasAll([
+          'lockMode',
+          'lockedFeatures',
+          'lockMessage',
+          'licenseStatus',
+          'pricingPlans',
+          'globalPromo',
+          'developerContact',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lockMode',
+          'lockedFeatures',
+          'lockMessage',
+          'licenseStatus',
+          'pricingPlans',
+          'globalPromo',
+          'developerContact',
+          'autoFulfillOrders',
+          'customPinHash',
+          'updatedAt'
+        ])
+        && data.lockMode in ['none', 'partial', 'all']
+        && data.lockedFeatures is list
+        && data.lockedFeatures.size() <= 80
+        && data.lockMessage is string
+        && data.lockMessage.size() <= 500
+        && data.licenseStatus is map
+        && data.licenseStatus.keys().hasAll([
+          'isLifetime',
+          'expiresAt',
+          'activatedAt',
+          'lastActivatedCode',
+          'planLabel',
+          'durationDays'
+        ])
+        && data.licenseStatus.keys().hasOnly([
+          'isLifetime',
+          'expiresAt',
+          'activatedAt',
+          'lastActivatedCode',
+          'planLabel',
+          'durationDays',
+          'durationUnit',
+          'durationValue'
+        ])
+        && data.licenseStatus.isLifetime is bool
+        && isNullableString(data.licenseStatus.expiresAt, 64)
+        && isNullableString(data.licenseStatus.activatedAt, 64)
+        && isNullableString(data.licenseStatus.lastActivatedCode, 64)
+        && isNullableString(data.licenseStatus.planLabel, 120)
+        && (data.licenseStatus.durationDays == null || isValidNumber(data.licenseStatus.durationDays))
+        && (!('durationUnit' in data.licenseStatus) || data.licenseStatus.durationUnit == null || data.licenseStatus.durationUnit in ['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years'])
+        && (!('durationValue' in data.licenseStatus) || data.licenseStatus.durationValue == null || isValidNumber(data.licenseStatus.durationValue))
+        && data.pricingPlans is list
+        && data.pricingPlans.size() <= 30
+        && data.globalPromo is map
+        && data.globalPromo.keys().hasAll([
+          'active',
+          'title',
+          'badge',
+          'discountPercent',
+          'endDate',
+          'note'
+        ])
+        && data.globalPromo.keys().hasOnly([
+          'active',
+          'title',
+          'badge',
+          'discountPercent',
+          'endDate',
+          'note'
+        ])
+        && data.globalPromo.active is bool
+        && data.globalPromo.title is string
+        && data.globalPromo.title.size() <= 120
+        && data.globalPromo.badge is string
+        && data.globalPromo.badge.size() <= 60
+        && isValidNumber(data.globalPromo.discountPercent)
+        && data.globalPromo.discountPercent >= 0
+        && data.globalPromo.discountPercent <= 100
+        && data.globalPromo.endDate is string
+        && data.globalPromo.endDate.size() <= 32
+        && data.globalPromo.note is string
+        && data.globalPromo.note.size() <= 300
+        && data.developerContact is map
+        && data.developerContact.keys().hasAll([
+          'displayName',
+          'email',
+          'whatsapp',
+          'paymentNote'
+        ])
+        && data.developerContact.keys().hasOnly([
+          'displayName',
+          'email',
+          'whatsapp',
+          'paymentNote'
+        ])
+        && data.developerContact.displayName is string
+        && data.developerContact.displayName.size() <= 100
+        && data.developerContact.email is string
+        && data.developerContact.email.size() <= 160
+        && data.developerContact.whatsapp is string
+        && data.developerContact.whatsapp.size() <= 40
+        && data.developerContact.paymentNote is string
+        && data.developerContact.paymentNote.size() <= 400
+        && (!('autoFulfillOrders' in data) || data.autoFulfillOrders is bool)
+        && (!('customPinHash' in data) || isNullableString(data.customPinHash, 128))
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidActivationCode(data) {
+      return data.keys().hasAll([
+          'id',
+          'code',
+          'durationType',
+          'durationDays',
+          'planName',
+          'basePrice',
+          'discountPercent',
+          'finalPrice',
+          'promoNote',
+          'buyerNote',
+          'status',
+          'createdAt',
+          'usedAt',
+          'activatedExpiresAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'code',
+          'durationType',
+          'durationDays',
+          'durationUnit',
+          'durationValue',
+          'planName',
+          'basePrice',
+          'discountPercent',
+          'finalPrice',
+          'promoNote',
+          'buyerNote',
+          'status',
+          'createdAt',
+          'usedAt',
+          'activatedExpiresAt'
+        ])
+        && isValidId(data.id)
+        && data.code is string
+        && data.code.size() >= 3
+        && data.code.size() <= 64
+        && data.durationType in ['timed', 'lifetime']
+        && isValidNumber(data.durationDays)
+        && data.durationDays >= 0
+        && data.durationDays <= 36500
+        && (!('durationUnit' in data) || data.durationUnit == null || data.durationUnit in ['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years'])
+        && (!('durationValue' in data) || data.durationValue == null || (isValidNumber(data.durationValue) && data.durationValue >= 0 && data.durationValue <= 315360000))
+        && data.planName is string
+        && data.planName.size() <= 120
+        && isValidNumber(data.basePrice)
+        && data.basePrice >= 0
+        && isValidNumber(data.discountPercent)
+        && data.discountPercent >= 0
+        && data.discountPercent <= 100
+        && isValidNumber(data.finalPrice)
+        && data.finalPrice >= 0
+        && data.promoNote is string
+        && data.promoNote.size() <= 150
+        && data.buyerNote is string
+        && data.buyerNote.size() <= 150
+        && data.status in ['UNUSED', 'USED', 'REVOKED']
+        && data.createdAt is string
+        && data.createdAt.size() <= 64
+        && isNullableString(data.usedAt, 64)
+        && isNullableString(data.activatedExpiresAt, 64);
+    }
+
+    function isValidActivationOrder(data) {
+      return data.keys().hasAll([
+          'id',
+          'orderNumber',
+          'planId',
+          'planName',
+          'durationType',
+          'durationDays',
+          'durationUnit',
+          'durationValue',
+          'basePrice',
+          'discountPercent',
+          'finalPrice',
+          'promoNote',
+          'buyerName',
+          'buyerWhatsapp',
+          'buyerEmail',
+          'paymentMethod',
+          'paymentNote',
+          'status',
+          'issuedCode',
+          'adminNote',
+          'createdAt',
+          'processedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'orderNumber',
+          'planId',
+          'planName',
+          'durationType',
+          'durationDays',
+          'durationUnit',
+          'durationValue',
+          'basePrice',
+          'discountPercent',
+          'finalPrice',
+          'promoNote',
+          'buyerName',
+          'buyerWhatsapp',
+          'buyerEmail',
+          'paymentMethod',
+          'paymentNote',
+          'status',
+          'issuedCode',
+          'adminNote',
+          'createdAt',
+          'processedAt'
+        ])
+        && isValidId(data.id)
+        && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 64
+        && data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 64
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 120
+        && data.durationType in ['timed', 'lifetime']
+        && isValidNumber(data.durationDays) && data.durationDays >= 0 && data.durationDays <= 36500
+        && data.durationUnit in ['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years']
+        && isValidNumber(data.durationValue) && data.durationValue >= 0 && data.durationValue <= 315360000
+        && isValidNumber(data.basePrice) && data.basePrice >= 0
+        && isValidNumber(data.discountPercent) && data.discountPercent >= 0 && data.discountPercent <= 100
+        && isValidNumber(data.finalPrice) && data.finalPrice >= 0
+        && data.promoNote is string && data.promoNote.size() <= 150
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+        && data.buyerWhatsapp is string && data.buyerWhatsapp.size() <= 40
+        && data.buyerEmail is string && data.buyerEmail.size() <= 160
+        && data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80
+        && data.paymentNote is string && data.paymentNote.size() <= 300
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && isNullableString(data.issuedCode, 64)
+        && data.adminNote is string && data.adminNote.size() <= 300
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && isNullableString(data.processedAt, 64);
+    }
+
+    function isValidAppAuthConfig(data) {
+      return data.keys().hasAll([
+          'enabled',
+          'username',
+          'passwordHash',
+          'passwordSalt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'enabled',
+          'username',
+          'passwordHash',
+          'passwordSalt',
+          'updatedAt'
+        ])
+        && data.enabled is bool
+        && data.username is string
+        && data.username.size() <= 80
+        && isNullableString(data.passwordHash, 128)
+        && isNullableString(data.passwordSalt, 64)
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 64
+        && (
+          data.enabled == false
+          || (
+            data.username.size() >= 1
+            && data.passwordHash is string
+            && data.passwordHash.size() >= 32
+            && data.passwordSalt is string
+            && data.passwordSalt.size() >= 8
+          )
+        );
+    }
+
+    match /test/connection {
+      allow read: if true;
+    }
+
     match /appData/main {
       allow read, write: if true;
+    }
+
+    match /appConfig/developerLicense {
+      allow read: if true;
+      allow create, update: if isValidDeveloperLicense(incoming());
+    }
+
+    match /appConfig/appAuth {
+      allow read: if true;
+      allow create, update: if isValidAppAuthConfig(incoming());
+    }
+
+    match /activationCodes/{codeId} {
+      allow get: if isValidId(codeId);
+      allow list: if true;
+      allow create: if isValidId(codeId)
+        && isValidActivationCode(incoming())
+        && incoming().id == codeId
+        && incoming().status == 'UNUSED';
+      allow update: if isValidId(codeId)
+        && isValidActivationCode(incoming())
+        && existing().status != 'USED'
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(codeId);
+    }
+
+    match /activationOrders/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if true;
+      allow create: if isValidId(orderId)
+        && isValidActivationOrder(incoming())
+        && incoming().id == orderId
+        && (
+          (incoming().status == 'PENDING' && incoming().issuedCode == null && incoming().processedAt == null)
+          || (incoming().status == 'APPROVED' && incoming().issuedCode is string && incoming().issuedCode.size() >= 4 && incoming().processedAt is string)
+        );
+      allow update: if isValidId(orderId)
+        && isValidActivationOrder(incoming())
+        && existing().status == 'PENDING'
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && incoming().id == existing().id
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(orderId);
     }
   }
 }

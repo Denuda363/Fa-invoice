@@ -2,7 +2,7 @@
   "entities": {
     "AppData": {
       "title": "AppData",
-      "description": "Main application data store containing all invoices and customers.",
+      "description": "Main application data store containing all invoices, customers, and company profile.",
       "type": "object",
       "properties": {
         "invoices": {
@@ -12,14 +12,369 @@
         "customers": {
           "type": "array",
           "description": "List of all customers"
+        },
+        "companyProfile": {
+          "type": "object",
+          "description": "Company identity and branding profile"
         }
       }
+    },
+    "DeveloperLicenseConfig": {
+      "title": "DeveloperLicenseConfig",
+      "description": "Application licensing status, feature lock controls, pricing/promo plans, and developer sales contact configuration.",
+      "type": "object",
+      "properties": {
+        "lockMode": {
+          "type": "string",
+          "enum": ["none", "partial", "all"],
+          "description": "Feature lock mode controlled by the developer"
+        },
+        "lockedFeatures": {
+          "type": "array",
+          "description": "List of locked feature keys when lockMode is partial"
+        },
+        "lockMessage": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Custom message displayed when features or app are locked"
+        },
+        "licenseStatus": {
+          "type": "object",
+          "description": "Current application license validity status and expiration details"
+        },
+        "pricingPlans": {
+          "type": "array",
+          "description": "Activation package pricing, duration, discount, and promo labels"
+        },
+        "globalPromo": {
+          "type": "object",
+          "description": "Global promotional campaign and additional discount settings"
+        },
+        "developerContact": {
+          "type": "object",
+          "description": "Developer contact details (email and WhatsApp) for buying activation codes"
+        },
+        "autoFulfillOrders": {
+          "type": "boolean",
+          "description": "Whether purchased activation orders automatically issue a one-time code immediately"
+        },
+        "customPinHash": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional rotated PBKDF2-SHA256 hash for Developer Mode PIN"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of last configuration update"
+        }
+      },
+      "required": [
+        "lockMode",
+        "lockedFeatures",
+        "lockMessage",
+        "licenseStatus",
+        "pricingPlans",
+        "globalPromo",
+        "developerContact",
+        "updatedAt"
+      ]
+    },
+    "ActivationCode": {
+      "title": "ActivationCode",
+      "description": "Generated activation code for timed or permanent application activation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "maxLength": 64,
+          "description": "Document ID matching the normalized activation code"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Formatted activation code string"
+        },
+        "durationType": {
+          "type": "string",
+          "enum": ["timed", "lifetime"],
+          "description": "Whether the activation code grants timed or permanent access"
+        },
+        "durationDays": {
+          "type": "number",
+          "description": "Number of active days granted when durationType is timed"
+        },
+        "durationUnit": {
+          "type": "string",
+          "enum": ["seconds", "minutes", "hours", "days", "weeks", "months", "years"],
+          "description": "Duration unit for timed activation codes"
+        },
+        "durationValue": {
+          "type": "number",
+          "description": "Numeric duration amount in durationUnit"
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Label of the package associated with this code"
+        },
+        "basePrice": {
+          "type": "number",
+          "description": "Original price in IDR"
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Discount percentage applied"
+        },
+        "finalPrice": {
+          "type": "number",
+          "description": "Net selling price after discount/promo"
+        },
+        "promoNote": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Promotional label or discount description"
+        },
+        "buyerNote": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Buyer name or order note"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["UNUSED", "USED", "REVOKED"],
+          "description": "Current redemption status of the activation code"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO creation timestamp"
+        },
+        "usedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO redemption timestamp if used"
+        },
+        "activatedExpiresAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO expiration timestamp applied on redemption"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "durationType",
+        "durationDays",
+        "planName",
+        "basePrice",
+        "discountPercent",
+        "finalPrice",
+        "promoNote",
+        "buyerNote",
+        "status",
+        "createdAt",
+        "usedAt",
+        "activatedExpiresAt"
+      ]
+    },
+    "ActivationOrder": {
+      "title": "ActivationOrder",
+      "description": "Purchase order submitted by a user selecting an activation package.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "maxLength": 64,
+          "description": "Order document ID"
+        },
+        "orderNumber": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Readable order reference number"
+        },
+        "planId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Selected pricing package ID"
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Selected package name"
+        },
+        "durationType": {
+          "type": "string",
+          "enum": ["timed", "lifetime"],
+          "description": "Duration type of purchased package"
+        },
+        "durationDays": {
+          "type": "number",
+          "description": "Approximate active days"
+        },
+        "durationUnit": {
+          "type": "string",
+          "enum": ["seconds", "minutes", "hours", "days", "weeks", "months", "years"],
+          "description": "Duration unit"
+        },
+        "durationValue": {
+          "type": "number",
+          "description": "Duration numeric amount"
+        },
+        "basePrice": {
+          "type": "number",
+          "description": "Original package price"
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Effective discount percentage"
+        },
+        "finalPrice": {
+          "type": "number",
+          "description": "Total amount payable"
+        },
+        "promoNote": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Promo badge/note applied"
+        },
+        "buyerName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Buyer or store name"
+        },
+        "buyerWhatsapp": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Buyer WhatsApp number"
+        },
+        "buyerEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Buyer email"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Selected payment method"
+        },
+        "paymentNote": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Buyer payment note or transfer reference"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED"],
+          "description": "Order fulfillment status"
+        },
+        "issuedCode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Issued one-time activation code once approved"
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Developer response note"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when order was created"
+        },
+        "processedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when order was processed"
+        }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "planId",
+        "planName",
+        "durationType",
+        "durationDays",
+        "durationUnit",
+        "durationValue",
+        "basePrice",
+        "discountPercent",
+        "finalPrice",
+        "promoNote",
+        "buyerName",
+        "buyerWhatsapp",
+        "buyerEmail",
+        "paymentMethod",
+        "paymentNote",
+        "status",
+        "issuedCode",
+        "adminNote",
+        "createdAt",
+        "processedAt"
+      ]
+    },
+    "AppAuthConfig": {
+      "title": "AppAuthConfig",
+      "description": "Application login gate configuration with salted PBKDF2-SHA256 password hash (disabled by default).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the application login screen is active"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Configured login username"
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "PBKDF2-SHA256 hash of the application login password"
+        },
+        "passwordSalt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Random per-credential salt for PBKDF2 password hashing"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of last login configuration update"
+        }
+      },
+      "required": [
+        "enabled",
+        "username",
+        "passwordHash",
+        "passwordSalt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/appData/main": {
       "schema": "AppData",
       "description": "Global application state"
+    },
+    "/appConfig/developerLicense": {
+      "schema": "DeveloperLicenseConfig",
+      "description": "Developer lock settings, application validity, pricing/promos, and sales contact details"
+    },
+    "/appConfig/appAuth": {
+      "schema": "AppAuthConfig",
+      "description": "Application login gate settings (enabled flag, username, salted password hash)"
+    },
+    "/activationCodes/{codeId}": {
+      "schema": "ActivationCode",
+      "description": "Activation codes issued by the developer for timed or permanent license activation"
+    },
+    "/activationOrders/{orderId}": {
+      "schema": "ActivationOrder",
+      "description": "User purchase orders for developer-configured activation packages"
     }
   }
 }
