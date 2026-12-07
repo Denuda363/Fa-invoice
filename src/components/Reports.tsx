@@ -33,7 +33,13 @@ import * as XLSX from "xlsx-js-style";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
 import { Pagination } from "./Pagination";
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
+import {
+  downloadBlobAndMeasure,
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 
 interface ReportsProps {
   invoices: Invoice[];
@@ -44,14 +50,14 @@ interface ReportsProps {
 }
 
 export function Reports({ invoices, customers = [], companyProfile, onPayFaktur, onBulkPay }: ReportsProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const advFilterLocked = isFeatureLocked("REPORTS_ADVANCED_FILTER");
-  const singlePayLocked = isFeatureLocked("REPORT_SINGLE_PAY");
-  const bulkPayLocked = isFeatureLocked("REPORT_BULK_PAY");
-  const importPayLocked = isFeatureLocked("REPORT_IMPORT_PAYMENT");
-  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
-  const exportPdfLocked = isFeatureLocked("EXPORT_PDF");
-  const exportTxtLocked = isFeatureLocked("EXPORT_TXT");
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
+  const advFilterLocked = isBlocked("REPORTS_ADVANCED_FILTER");
+  const singlePayLocked = isBlocked("REPORT_SINGLE_PAY");
+  const bulkPayLocked = isBlocked("REPORT_BULK_PAY");
+  const importPayLocked = isBlocked("REPORT_IMPORT_PAYMENT");
+  const exportExcelLocked = isBlocked("EXPORT_EXCEL");
+  const exportPdfLocked = isBlocked("EXPORT_PDF");
+  const exportTxtLocked = isBlocked("EXPORT_TXT");
 
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("UNPAID");
@@ -76,6 +82,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     message: string;
     confirmLabel: string;
     onConfirm: () => void;
+    onCancel?: () => void;
   } | null>(null);
 
   const showNotice = (type: "success" | "error", text: string) => {
@@ -270,8 +277,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const handleToggleSelect = (invoiceId: string) => {
     if (bulkPayLocked) {
-      openLicenseModal(
-        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "REPORT_BULK_PAY",
+        "Ceklis & Pelunasan Massal Banyak Faktur"
       );
       return;
     }
@@ -286,8 +294,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const handleBulkPayClick = () => {
     if (bulkPayLocked) {
-      openLicenseModal(
-        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "REPORT_BULK_PAY",
+        "Ceklis & Pelunasan Massal Banyak Faktur"
       );
       return;
     }
@@ -328,9 +337,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const handleSinglePayClick = (inv: Invoice) => {
     if (singlePayLocked) {
-      openLicenseModal(
-        "Fitur Bayar / Cicil Faktur Satuan sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("REPORT_SINGLE_PAY", "Bayar / Cicil Faktur Satuan");
       return;
     }
     onPayFaktur?.(inv);
@@ -346,8 +353,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const handleSelectAllFiltered = () => {
     if (bulkPayLocked) {
-      openLicenseModal(
-        "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "REPORT_BULK_PAY",
+        "Ceklis & Pelunasan Massal Banyak Faktur"
       );
       return;
     }
@@ -381,8 +389,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const downloadPaymentTemplate = () => {
     if (importPayLocked) {
-      openLicenseModal(
-        "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "REPORT_IMPORT_PAYMENT",
+        "Impor Pembayaran Excel & Template Bayar"
       );
       return;
     }
@@ -394,13 +403,22 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Pembayaran");
-    XLSX.writeFile(wb, "Template_Import_Pembayaran.xlsx");
+    const templateFilename = "Template_Import_Pembayaran.xlsx";
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, templateFilename);
+    void logActivity({
+      category: "PAYMENT",
+      action: "DOWNLOAD_PAYMENT_TEMPLATE",
+      title: "Download template import pembayaran Excel",
+      targetId: templateFilename,
+      description: `File ${templateFilename} (${formatFileSize(byteSize)}), sheet: Template_Pembayaran, 1 baris contoh`,
+    });
   };
 
   const handleImportPayment = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (importPayLocked) {
-      openLicenseModal(
-        "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "REPORT_IMPORT_PAYMENT",
+        "Impor Pembayaran Excel & Template Bayar"
       );
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
@@ -413,6 +431,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       try {
         const data = evt.target?.result;
         const wb = XLSX.read(data, { type: "binary" });
+        const sheetName = wb.SheetNames[0] || "-";
         const ws = wb.Sheets[wb.SheetNames[0]];
         const jsonData = XLSX.utils.sheet_to_json<any>(ws, { header: 1 });
 
@@ -480,22 +499,61 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
         });
 
         if (errors.length > 0) {
+          void logActivity({
+            category: "PAYMENT",
+            action: "UPLOAD_IMPORT_PAYMENTS_ERROR",
+            title: "Gagal validasi upload import pembayaran Excel",
+            targetId: file.name,
+            description: `File ${file.name} (${formatFileSize(file.size)}), sheet: ${sheetName}, ${errors.length} error validasi: ${errors.slice(0, 3).join("; ")}`,
+          });
           showNotice("error", `Terdapat error saat import: ${errors.slice(0, 3).join("; ")}${errors.length > 3 ? ` (+${errors.length - 3} lainnya)` : ""}`);
         } else if (payments.length > 0 && onBulkPay) {
+          const totalImportNominal = payments.reduce((sum, item) => sum + item.amount, 0);
+          const uniqueInvoicesCount = new Set(payments.map((item) => item.invoiceId)).size;
           setPendingConfirm({
             title: "Konfirmasi Import Pembayaran",
             message: `Apakah Anda yakin ingin memproses ${payments.length} pembayaran dari file Excel?`,
             confirmLabel: "Ya, Proses Pembayaran",
             onConfirm: () => {
               onBulkPay(payments);
+              void logActivity({
+                category: "PAYMENT",
+                action: "UPLOAD_IMPORT_PAYMENTS_EXCEL",
+                title: "Upload & import pembayaran dari Excel",
+                targetId: file.name,
+                description: `File ${file.name} (${formatFileSize(file.size)}), sheet: ${sheetName}, ${payments.length} pembayaran pada ${uniqueInvoicesCount} faktur, total ${formatCurrency(totalImportNominal)}`,
+              });
               showNotice("success", `${payments.length} pembayaran berhasil diimpor.`);
+            },
+            onCancel: () => {
+              void logActivity({
+                category: "PAYMENT",
+                action: "UPLOAD_IMPORT_PAYMENTS_CANCELLED",
+                title: "Batal import pembayaran dari Excel",
+                targetId: file.name,
+                description: `Pengguna membatalkan konfirmasi upload file ${file.name} (${formatFileSize(file.size)}) berisi ${payments.length} pembayaran (${formatCurrency(totalImportNominal)})`,
+              });
             },
           });
         } else {
+          void logActivity({
+            category: "PAYMENT",
+            action: "UPLOAD_IMPORT_PAYMENTS_ERROR",
+            title: "Upload import pembayaran Excel kosong",
+            targetId: file.name,
+            description: `File ${file.name} (${formatFileSize(file.size)}), sheet: ${sheetName}, tidak ditemukan baris pembayaran yang valid`,
+          });
           showNotice("error", "Tidak ada data pembayaran yang valid.");
         }
       } catch (err) {
         console.error("Error reading file", err);
+        void logActivity({
+          category: "PAYMENT",
+          action: "UPLOAD_IMPORT_PAYMENTS_ERROR",
+          title: "Gagal membaca file upload pembayaran Excel",
+          targetId: file.name,
+          description: `File ${file.name} (${formatFileSize(file.size)}): gagal dibaca atau format tidak didukung`,
+        });
         showNotice("error", "Gagal membaca file Excel.");
       }
 
@@ -508,9 +566,7 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
   const exportPaymentsExcel = () => {
     if (exportExcelLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_EXCEL", "Ekspor Laporan ke Excel (.xlsx)");
       return;
     }
     const aoa: any[][] = [
@@ -606,14 +662,20 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Riwayat Pembayaran");
-    XLSX.writeFile(wb, `Riwayat_Pembayaran_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.xlsx`);
+    const payExportFilename = `Riwayat_Pembayaran_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.xlsx`;
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, payExportFilename);
+    void logActivity({
+      category: "REPORT",
+      action: "EXPORT_REPORT_PAYMENTS_EXCEL",
+      title: "Download ekspor Excel pembayaran dari laporan",
+      targetId: payExportFilename,
+      description: `File ${payExportFilename} (${formatFileSize(byteSize)}), ${allPayments.length} transaksi pembayaran, total bayar ${formatCurrency(totalNominalBayar)}, filter status: ${statusFilter}${searchTerm.trim() ? `, cari="${searchTerm.trim()}"` : ""}`,
+    });
   };
 
   const exportExcel = () => {
     if (exportExcelLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_EXCEL", "Ekspor Laporan ke Excel (.xlsx)");
       return;
     }
     const aoa: any[][] = [
@@ -1126,14 +1188,20 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     XLSX.utils.book_append_sheet(wb, supplierWs, "Rekap Per Supplier");
 
-    XLSX.writeFile(wb, "Laporan_Jatuh_Tempo.xlsx");
+    const reportExcelFilename = "Laporan_Jatuh_Tempo.xlsx";
+    const excelByteSize = writeXlsxAndMeasure(XLSX.write, wb, reportExcelFilename);
+    void logActivity({
+      category: "REPORT",
+      action: "EXPORT_REPORT_EXCEL",
+      title: "Download ekspor Excel laporan jatuh tempo",
+      targetId: reportExcelFilename,
+      description: `File ${reportExcelFilename} (${formatFileSize(excelByteSize)}), ${wb.SheetNames.length} sheet (${wb.SheetNames.slice(0, 6).join(", ")}${wb.SheetNames.length > 6 ? ` +${wb.SheetNames.length - 6} lainnya` : ""}), ${filteredInvoices.length} faktur, nominal ${formatCurrency(sumNominal)}, sisa ${formatCurrency(sumSisa)}, filter status: ${statusFilter}, umur: ${dueDateFilter}${searchTerm.trim() ? `, cari="${searchTerm.trim()}"` : ""}`,
+    });
   };
 
   const exportPDF = () => {
     if (exportPdfLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Laporan ke PDF (.pdf) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_PDF", "Ekspor Laporan ke PDF (.pdf)");
       return;
     }
     const doc = new jsPDF();
@@ -1219,14 +1287,21 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       headStyles: { fillColor: [41, 128, 185] },
     });
 
-    doc.save("Laporan_Jatuh_Tempo.pdf");
+    const pdfFilename = "Laporan_Jatuh_Tempo.pdf";
+    const pdfBlob = doc.output("blob");
+    const pdfByteSize = downloadBlobAndMeasure(pdfBlob, pdfFilename);
+    void logActivity({
+      category: "REPORT",
+      action: "EXPORT_REPORT_PDF",
+      title: "Download ekspor PDF laporan jatuh tempo",
+      targetId: pdfFilename,
+      description: `File ${pdfFilename} (${formatFileSize(pdfByteSize)}), ${filteredInvoices.length} faktur, perusahaan: ${cName}, filter status: ${statusFilter}${searchTerm.trim() ? `, cari="${searchTerm.trim()}"` : ""}`,
+    });
   };
 
   const exportTxt = () => {
     if (exportTxtLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Ringkasan Teks (.txt) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_TXT", "Ekspor Ringkasan Teks (.txt)");
       return;
     }
     if (customerEntries.length === 0) return;
@@ -1248,14 +1323,15 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
 
     const content = lines.join("\r\n");
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `Laporan_Jatuh_Tempo_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const txtFilename = `Laporan_Jatuh_Tempo_${safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO())}.txt`;
+    const txtByteSize = downloadBlobAndMeasure(blob, txtFilename);
+    void logActivity({
+      category: "REPORT",
+      action: "EXPORT_REPORT_TXT",
+      title: "Download ringkasan TXT laporan jatuh tempo",
+      targetId: txtFilename,
+      description: `File ${txtFilename} (${formatFileSize(txtByteSize)}), ${customerEntries.length} konsumen, filter status: ${statusFilter}`,
+    });
   };
 
   const handleResetFilters = () => {
@@ -1371,8 +1447,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
             <button
               onClick={() => {
                 if (importPayLocked) {
-                  openLicenseModal(
-                    "Fitur Impor Pembayaran Excel & Template Bayar sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                  requestFeatureAccess(
+                    "REPORT_IMPORT_PAYMENT",
+                    "Impor Pembayaran Excel & Template Bayar"
                   );
                   return;
                 }
@@ -1440,16 +1517,25 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                   Filter Lanjutan (Pencarian, Tanggal, Umur & Nominal) Dikunci
                 </p>
                 <p className="text-[11px] text-amber-800">
-                  Panel filter lanjutan sementara dinonaktifkan oleh Developer.
+                  {getBlockReason("REPORTS_ADVANCED_FILTER") === "permission"
+                    ? "Panel filter lanjutan dibatasi oleh Superuser untuk akun Anda."
+                    : "Panel filter lanjutan sementara dinonaktifkan oleh Developer."}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => openLicenseModal("Filter Lanjutan (Tanggal, Umur & Nominal)")}
+              onClick={() =>
+                requestFeatureAccess(
+                  "REPORTS_ADVANCED_FILTER",
+                  "Filter Lanjutan (Tanggal, Umur & Nominal)"
+                )
+              }
               className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
             >
-              Buka / Aktivasi
+              {getBlockReason("REPORTS_ADVANCED_FILTER") === "permission"
+                ? "Lihat Info Izin"
+                : "Buka / Aktivasi"}
             </button>
           </div>
         ) : (
@@ -2214,8 +2300,9 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
                         <button
                           onClick={() => {
                             if (bulkPayLocked) {
-                              openLicenseModal(
-                                "Fitur Ceklis & Pelunasan Massal Banyak Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                              requestFeatureAccess(
+                                "REPORT_BULK_PAY",
+                                "Ceklis & Pelunasan Massal Banyak Faktur"
                               );
                               return;
                             }
@@ -2395,7 +2482,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
       {pendingConfirm && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setPendingConfirm(null)}
+          onClick={() => {
+            pendingConfirm.onCancel?.();
+            setPendingConfirm(null);
+          }}
         >
           <div
             className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl space-y-4"
@@ -2410,7 +2500,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
               </div>
               <button
                 type="button"
-                onClick={() => setPendingConfirm(null)}
+                onClick={() => {
+                  pendingConfirm.onCancel?.();
+                  setPendingConfirm(null);
+                }}
                 className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
                 aria-label="Tutup dialog"
               >
@@ -2421,7 +2514,10 @@ export function Reports({ invoices, customers = [], companyProfile, onPayFaktur,
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setPendingConfirm(null)}
+                onClick={() => {
+                  pendingConfirm.onCancel?.();
+                  setPendingConfirm(null);
+                }}
                 className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50"
               >
                 Batal

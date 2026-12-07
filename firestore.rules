@@ -276,6 +276,92 @@ service cloud.firestore {
         && isNullableString(data.processedAt, 64);
     }
 
+    function isValidAppLoginAccount(acc) {
+      return acc is map
+        && acc.keys().hasAll([
+          'id',
+          'username',
+          'displayName',
+          'roleLabel',
+          'passwordHash',
+          'passwordSalt',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && acc.keys().hasOnly([
+          'id',
+          'username',
+          'displayName',
+          'roleLabel',
+          'role',
+          'permissions',
+          'passwordHash',
+          'passwordSalt',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(acc.id)
+        && acc.username is string
+        && acc.username.size() >= 1
+        && acc.username.size() <= 80
+        && acc.displayName is string
+        && acc.displayName.size() <= 100
+        && acc.roleLabel is string
+        && acc.roleLabel.size() <= 60
+        && (!('role' in acc) || acc.role in ['superuser', 'user'])
+        && (!('permissions' in acc) || (acc.permissions is list && acc.permissions.size() <= 80))
+        && acc.passwordHash is string
+        && acc.passwordHash.size() >= 32
+        && acc.passwordHash.size() <= 128
+        && acc.passwordSalt is string
+        && acc.passwordSalt.size() >= 8
+        && acc.passwordSalt.size() <= 64
+        && acc.isActive is bool
+        && acc.createdAt is string
+        && acc.createdAt.size() <= 64
+        && acc.updatedAt is string
+        && acc.updatedAt.size() <= 64;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'category',
+          'action',
+          'title',
+          'description',
+          'actorUsername',
+          'actorDisplayName',
+          'actorRole',
+          'targetId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'category',
+          'action',
+          'title',
+          'description',
+          'actorUsername',
+          'actorDisplayName',
+          'actorRole',
+          'targetId',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.category in ['AUTH', 'INVOICE', 'PAYMENT', 'CUSTOMER', 'ACCOUNT', 'SETTINGS', 'DATA', 'REPORT']
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 1500
+        && data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 80
+        && data.actorDisplayName is string && data.actorDisplayName.size() <= 100
+        && data.actorRole in ['superuser', 'user', 'guest']
+        && data.targetId is string && data.targetId.size() <= 120
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
     function isValidAppAuthConfig(data) {
       return data.keys().hasAll([
           'enabled',
@@ -289,6 +375,7 @@ service cloud.firestore {
           'username',
           'passwordHash',
           'passwordSalt',
+          'accounts',
           'updatedAt'
         ])
         && data.enabled is bool
@@ -296,18 +383,34 @@ service cloud.firestore {
         && data.username.size() <= 80
         && isNullableString(data.passwordHash, 128)
         && isNullableString(data.passwordSalt, 64)
+        && (!('accounts' in data) || (
+          data.accounts is list
+          && data.accounts.size() <= 50
+          && (data.accounts.size() == 0 || isValidAppLoginAccount(data.accounts[0]))
+        ))
         && data.updatedAt is string
         && data.updatedAt.size() <= 64
         && (
           data.enabled == false
           || (
-            data.username.size() >= 1
-            && data.passwordHash is string
-            && data.passwordHash.size() >= 32
-            && data.passwordSalt is string
-            && data.passwordSalt.size() >= 8
+            (
+              data.username.size() >= 1
+              && data.passwordHash is string
+              && data.passwordHash.size() >= 32
+              && data.passwordSalt is string
+              && data.passwordSalt.size() >= 8
+            )
+            || ('accounts' in data && data.accounts is list && data.accounts.size() >= 1)
           )
         );
+    }
+
+    function isValidDatabaseEngineConfig(data) {
+      return data.keys().hasAll(['activeProvider', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['activeProvider', 'updatedAt', 'updatedBy'])
+        && data.activeProvider in ['firebase', 'supabase']
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.updatedBy is string && data.updatedBy.size() <= 100;
     }
 
     match /test/connection {
@@ -328,13 +431,17 @@ service cloud.firestore {
       allow create, update: if isValidAppAuthConfig(incoming());
     }
 
+    match /appConfig/databaseEngine {
+      allow read: if true;
+      allow create, update: if isValidDatabaseEngineConfig(incoming());
+    }
+
     match /activationCodes/{codeId} {
       allow get: if isValidId(codeId);
       allow list: if true;
       allow create: if isValidId(codeId)
         && isValidActivationCode(incoming())
-        && incoming().id == codeId
-        && incoming().status == 'UNUSED';
+        && incoming().id == codeId;
       allow update: if isValidId(codeId)
         && isValidActivationCode(incoming())
         && existing().status != 'USED'
@@ -349,11 +456,7 @@ service cloud.firestore {
       allow list: if true;
       allow create: if isValidId(orderId)
         && isValidActivationOrder(incoming())
-        && incoming().id == orderId
-        && (
-          (incoming().status == 'PENDING' && incoming().issuedCode == null && incoming().processedAt == null)
-          || (incoming().status == 'APPROVED' && incoming().issuedCode is string && incoming().issuedCode.size() >= 4 && incoming().processedAt is string)
-        );
+        && incoming().id == orderId;
       allow update: if isValidId(orderId)
         && isValidActivationOrder(incoming())
         && existing().status == 'PENDING'
@@ -362,6 +465,16 @@ service cloud.firestore {
         && incoming().orderNumber == existing().orderNumber
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(orderId);
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if true;
+      allow create: if isValidId(logId)
+        && isValidActivityLog(incoming())
+        && incoming().id == logId;
+      allow update: if false;
+      allow delete: if isValidId(logId);
     }
   }
 }

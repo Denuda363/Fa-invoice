@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { ClockSettings, ClockStyleId } from "../types";
+import { logActivity } from "../utils/activityLogger";
 
 export interface ClockStyleMeta {
   id: ClockStyleId;
@@ -115,23 +116,58 @@ export function ClockProvider({ children }: { children: React.ReactNode }) {
   }, [clockSettings]);
 
   const setClockStyle = (style: ClockStyleId) => {
+    if (clockSettings.style === style) return;
     setClockSettings((prev) => ({ ...prev, style }));
+    const meta = CLOCK_STYLES.find((c) => c.id === style);
+    void logActivity({
+      category: "SETTINGS",
+      action: "CLOCK_SETTINGS_UPDATED",
+      title: `Gaya Jam Diubah ke "${meta?.name || style}"`,
+      description: `Tampilan jam header diubah dari ${clockSettings.style} menjadi ${style}.`,
+    });
   };
 
   const setFormat24h = (format24h: boolean) => {
+    if (clockSettings.format24h === format24h) return;
     setClockSettings((prev) => ({ ...prev, format24h }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "CLOCK_SETTINGS_UPDATED",
+      title: `Format Jam Diubah ke ${format24h ? "24 Jam" : "12 Jam (AM/PM)"}`,
+      description: `Mengatur format tampilan waktu menjadi ${format24h ? "24 jam" : "12 jam"}.`,
+    });
   };
 
   const setShowSeconds = (showSeconds: boolean) => {
+    if (clockSettings.showSeconds === showSeconds) return;
     setClockSettings((prev) => ({ ...prev, showSeconds }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "CLOCK_SETTINGS_UPDATED",
+      title: `Tampilan Detik Jam ${showSeconds ? "Diaktifkan" : "Disembunyikan"}`,
+      description: `Opsi tampilkan detik pada jam diubah menjadi ${showSeconds ? "aktif" : "nonaktif"}.`,
+    });
   };
 
   const setShowClock = (showClock: boolean) => {
+    if (clockSettings.showClock === showClock) return;
     setClockSettings((prev) => ({ ...prev, showClock }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "CLOCK_SETTINGS_UPDATED",
+      title: `Widget Jam Header ${showClock ? "Ditampilkan" : "Disembunyikan"}`,
+      description: `Status tampilan widget jam pada header aplikasi diatur ke ${showClock ? "tampil" : "sembunyi"}.`,
+    });
   };
 
   const resetClockSettings = () => {
     setClockSettings(DEFAULT_CLOCK_SETTINGS);
+    void logActivity({
+      category: "SETTINGS",
+      action: "CLOCK_SETTINGS_RESET",
+      title: "Pengaturan Jam Direset ke Bawaan",
+      description: "Mengembalikan gaya jam, format 24 jam, dan visibilitas ke pengaturan awal.",
+    });
   };
 
   const activeClockMeta =

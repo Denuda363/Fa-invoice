@@ -31,8 +31,13 @@ import {
   safeFormatDate,
   toLocalISODate,
 } from "../utils";
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
 import { FeatureLockedView } from "./AppLockScreen";
+import {
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 
 export interface CustomerPaymentStat {
   customerName: string;
@@ -53,12 +58,12 @@ interface PaymentHistoryProps {
 }
 
 export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: PaymentHistoryProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const searchFilterLocked = isFeatureLocked("PAYMENT_SEARCH_FILTER");
-  const editLocked = isFeatureLocked("PAYMENT_EDIT");
-  const deleteLocked = isFeatureLocked("PAYMENT_DELETE");
-  const customerRekapLocked = isFeatureLocked("PAYMENT_CUSTOMER_REKAP_TAB");
-  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
+  const searchFilterLocked = isBlocked("PAYMENT_SEARCH_FILTER");
+  const editLocked = isBlocked("PAYMENT_EDIT");
+  const deleteLocked = isBlocked("PAYMENT_DELETE");
+  const customerRekapLocked = isBlocked("PAYMENT_CUSTOMER_REKAP_TAB");
+  const exportExcelLocked = isBlocked("EXPORT_EXCEL");
 
   const [activeTab, setActiveTab] = useState<"TRANSACTIONS" | "CUSTOMERS">("TRANSACTIONS");
   
@@ -340,9 +345,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   const handleEditClick = (paymentId: string, date: string, amount: number) => {
     if (editLocked) {
-      openLicenseModal(
-        "Fitur Edit Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("PAYMENT_EDIT", "Edit Transaksi Pembayaran");
       return;
     }
     setEditingPaymentId(paymentId);
@@ -352,9 +355,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   const handleSaveEdit = (invoiceId: string, paymentId: string) => {
     if (editLocked) {
-      openLicenseModal(
-        "Fitur Edit Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("PAYMENT_EDIT", "Edit Transaksi Pembayaran");
       return;
     }
     const numAmount = Number(editAmount);
@@ -385,9 +386,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
 
   const handleDelete = (invoiceId: string, paymentId: string) => {
     if (deleteLocked) {
-      openLicenseModal(
-        "Fitur Hapus Transaksi Pembayaran sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("PAYMENT_DELETE", "Hapus Transaksi Pembayaran");
       return;
     }
     const inv = invoices.find((i) => i.id === invoiceId);
@@ -401,8 +400,9 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   // Switch to Transactions Tab specifically filtered by a customer
   const handleFilterByCustomer = (customerName: string) => {
     if (searchFilterLocked) {
-      openLicenseModal(
-        "Fitur Cari & Filter Pembayaran per Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "PAYMENT_SEARCH_FILTER",
+        "Cari & Filter Pembayaran per Konsumen"
       );
       return;
     }
@@ -415,9 +415,7 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
   // Comprehensive Export Excel with 2 detailed worksheets
   const exportExcel = () => {
     if (exportExcelLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_EXCEL", "Ekspor Laporan ke Excel (.xlsx)");
       return;
     }
     const wb = XLSX.utils.book_new();
@@ -661,7 +659,22 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
     XLSX.utils.book_append_sheet(wb, wsCust, "Total per Konsumen");
 
     const dateName = safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO());
-    XLSX.writeFile(wb, `Riwayat_dan_Total_Pembayaran_${dateName}.xlsx`);
+    const filename = `Riwayat_dan_Total_Pembayaran_${dateName}.xlsx`;
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, filename);
+
+    void logActivity({
+      category: "DATA",
+      action: "EXPORT_PAYMENT_HISTORY_EXCEL",
+      title: `Download Excel Riwayat Pembayaran (${filteredPayments.length} Transaksi)`,
+      description: `Mengunduh ${filename} (${formatFileSize(
+        byteSize
+      )}, format XLSX, 2 sheet: "Riwayat Transaksi" & "Total per Konsumen"). Berisi ${
+        filteredPayments.length
+      } pembayaran (${filteredCustomerList.length} konsumen), total dibayar ${formatCurrency(
+        totalNominalBayar
+      )}. Filter: ${periodLabel}, konsumen=${selectedCustomer}.`,
+      targetId: filename,
+    });
   };
 
   // Helper to fetch total paid for a single customer in current date filter
@@ -908,16 +921,25 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                     Cari, Filter Konsumen & Tanggal Pembayaran Dikunci
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    Bilah pencarian dan filter rentang tanggal pembayaran sementara dinonaktifkan oleh Developer.
+                    {getBlockReason("PAYMENT_SEARCH_FILTER") === "permission"
+                      ? "Bilah pencarian dan filter rentang tanggal pembayaran dibatasi oleh Superuser untuk akun Anda."
+                      : "Bilah pencarian dan filter rentang tanggal pembayaran sementara dinonaktifkan oleh Developer."}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => openLicenseModal("Cari, Filter Konsumen & Tanggal Pembayaran")}
+                onClick={() =>
+                  requestFeatureAccess(
+                    "PAYMENT_SEARCH_FILTER",
+                    "Cari, Filter Konsumen & Tanggal Pembayaran"
+                  )
+                }
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
               >
-                Buka / Aktivasi
+                {getBlockReason("PAYMENT_SEARCH_FILTER") === "permission"
+                  ? "Lihat Info Izin"
+                  : "Buka / Aktivasi"}
               </button>
             </div>
           ) : (
@@ -1348,7 +1370,10 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
       {/* ========================================================================= */}
       {activeTab === "CUSTOMERS" && (
         customerRekapLocked ? (
-          <FeatureLockedView featureName="Rekap Total Pembayaran per Konsumen" />
+          <FeatureLockedView
+            featureName="Rekap Total Pembayaran per Konsumen"
+            reason={getBlockReason("PAYMENT_CUSTOMER_REKAP_TAB") || "license"}
+          />
         ) : (
         <div className="space-y-4">
           {/* Customer Date Range & Filter Toolbar */}
@@ -1363,16 +1388,25 @@ export function PaymentHistory({ invoices, onEditPayment, onDeletePayment }: Pay
                     Cari, Urutkan & Filter Rentang Tanggal Dikunci
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer.
+                    {getBlockReason("PAYMENT_SEARCH_FILTER") === "permission"
+                      ? "Bilah pencarian, pengurutan, dan filter tanggal dibatasi oleh Superuser untuk akun Anda."
+                      : "Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer."}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => openLicenseModal("Cari, Filter Konsumen & Tanggal Pembayaran")}
+                onClick={() =>
+                  requestFeatureAccess(
+                    "PAYMENT_SEARCH_FILTER",
+                    "Cari, Filter Konsumen & Tanggal Pembayaran"
+                  )
+                }
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
               >
-                Buka / Aktivasi
+                {getBlockReason("PAYMENT_SEARCH_FILTER") === "permission"
+                  ? "Lihat Info Izin"
+                  : "Buka / Aktivasi"}
               </button>
             </div>
           ) : (

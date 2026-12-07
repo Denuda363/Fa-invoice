@@ -4,7 +4,10 @@ import { v4 as uuidv4 } from "uuid";
 import { db, handleFirestoreError, OperationType } from "./firebase";
 import { doc, setDoc, onSnapshot } from "firebase/firestore";
 import { CreateNotificationInput } from "./context/NotificationContext";
+import { useDatabase } from "./context/DatabaseContext";
 import { addDaysLocalISO, formatCurrency, getTodayLocalISO, normalizeExcelDateToISO } from "./utils";
+import { logActivity } from "./utils/activityLogger";
+import { apiFetch, onSessionTokenChange } from "./utils/authSessionBridge";
 
 export const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   name: "AF Faktur",
@@ -62,10 +65,13 @@ const deduplicateInvoices = (invoices: Invoice[]): Invoice[] => {
 export function useAppStore(
   onNotify?: (input: CreateNotificationInput, iconUrl?: string, companyName?: string) => void
 ) {
+  const { activeProvider, resyncVersion } = useDatabase();
   const [data, setData] = useState<AppData>(INITIAL_DATA);
   const [isLoading, setIsLoading] = useState(true);
   const dataRef = useRef<AppData>(data);
   dataRef.current = data;
+  const activeProviderRef = useRef(activeProvider);
+  activeProviderRef.current = activeProvider;
 
   const emitNotify = (input: CreateNotificationInput) => {
     if (!onNotify) return;
@@ -73,44 +79,95 @@ export function useAppStore(
     onNotify(input, profile.iconUrl, profile.name);
   };
 
-  // Sync state to Firebase
+  // Sync state from active database provider (Firebase Firestore or Supabase)
   useEffect(() => {
-    setIsLoading(true);
+    let cancelled = false;
 
-    const docRef = doc(db, "appData", "main");
-    const unsubscribe = onSnapshot(
-      docRef,
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const remoteData = docSnap.data() as AppData;
-          const mergedProfile = remoteData.companyProfile
-            ? { ...DEFAULT_COMPANY_PROFILE, ...remoteData.companyProfile }
-            : loadCachedCompanyProfile();
+    const applyRemoteData = (remoteData: Partial<AppData> | null | undefined) => {
+      if (cancelled || !remoteData) return;
+      const mergedProfile = remoteData.companyProfile
+        ? { ...DEFAULT_COMPANY_PROFILE, ...remoteData.companyProfile }
+        : loadCachedCompanyProfile();
 
-          if (remoteData.companyProfile) {
-            saveCachedCompanyProfile(mergedProfile);
-          }
-
-          setData({
-            invoices: deduplicateInvoices(remoteData.invoices || []),
-            customers: remoteData.customers || [],
-            companyProfile: mergedProfile,
-          });
-        }
-        setIsLoading(false);
-      },
-      (error) => {
-        setIsLoading(false);
-        handleFirestoreError(error, OperationType.GET, "appData/main");
+      if (remoteData.companyProfile) {
+        saveCachedCompanyProfile(mergedProfile);
       }
-    );
+
+      setData({
+        invoices: deduplicateInvoices(Array.isArray(remoteData.invoices) ? remoteData.invoices : []),
+        customers: Array.isArray(remoteData.customers) ? remoteData.customers : [],
+        companyProfile: mergedProfile,
+      });
+    };
+
+    if (activeProvider === "firebase") {
+      setIsLoading(true);
+      const docRef = doc(db, "appData", "main");
+      const unsubscribe = onSnapshot(
+        docRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            applyRemoteData(docSnap.data() as AppData);
+          } else if (!cancelled) {
+            setData({
+              invoices: [],
+              customers: [],
+              companyProfile: loadCachedCompanyProfile(),
+            });
+          }
+          if (!cancelled) setIsLoading(false);
+        },
+        (error) => {
+          if (!cancelled) setIsLoading(false);
+          handleFirestoreError(error, OperationType.GET, "appData/main");
+        }
+      );
+
+      return () => {
+        cancelled = true;
+        if (unsubscribe) unsubscribe();
+      };
+    }
+
+    // Supabase mode
+    const fetchSupabaseAppData = async () => {
+      try {
+        const res = await apiFetch("/api/supabase/app-data");
+        if (res.status === 401) {
+          // Login gate active and user not yet authenticated
+          if (!cancelled) setIsLoading(false);
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const remote = (await res.json()) as AppData;
+        applyRemoteData(remote);
+      } catch (err) {
+        console.error("Failed loading appData from Supabase:", err);
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+
+    setIsLoading(true);
+    void fetchSupabaseAppData();
+    const unsubToken = onSessionTokenChange(() => {
+      void fetchSupabaseAppData();
+    });
+    const timer = window.setInterval(() => {
+      void fetchSupabaseAppData();
+    }, 20000);
+    const onFocus = () => void fetchSupabaseAppData();
+    window.addEventListener("focus", onFocus);
 
     return () => {
-      if (unsubscribe) unsubscribe();
+      cancelled = true;
+      unsubToken();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [activeProvider, resyncVersion]);
 
-  // Persist local mutations
+  // Persist local mutations to active database provider
   const mutateData = (mutator: (prev: AppData) => AppData) => {
     setData((prev) => {
       const next = mutator(prev);
@@ -119,20 +176,36 @@ export function useAppStore(
         saveCachedCompanyProfile(next.companyProfile);
       }
 
-      // Save to Firebase
-      setDoc(doc(db, "appData", "main"), next).catch((e) => {
-        handleFirestoreError(e, OperationType.WRITE, "appData/main");
-      });
+      if (activeProviderRef.current === "supabase") {
+        void apiFetch("/api/supabase/app-data", {
+          method: "PUT",
+          body: JSON.stringify(next),
+        }).catch((e) => {
+          console.error("Failed saving appData to Supabase:", e);
+        });
+      } else {
+        setDoc(doc(db, "appData", "main"), next).catch((e) => {
+          handleFirestoreError(e, OperationType.WRITE, "appData/main");
+        });
+      }
       return next;
     });
   };
 
   const resetData = () => {
+    const countInv = dataRef.current.invoices.length;
+    const countCust = dataRef.current.customers.length;
     mutateData((prev) => ({
       invoices: [],
       customers: [],
       companyProfile: prev.companyProfile || DEFAULT_COMPANY_PROFILE,
     }));
+    void logActivity({
+      category: "DATA",
+      action: "DATA_RESET",
+      title: "Reset Semua Data Transaksi",
+      description: `Menghapus ${countInv} faktur dan ${countCust} konsumen secara permanen.`,
+    });
   };
 
   const updateCompanyProfile = (profile: CompanyProfile) => {
@@ -147,6 +220,12 @@ export function useAppStore(
       ...prev,
       companyProfile: cleanProfile,
     }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "COMPANY_PROFILE_UPDATED",
+      title: "Profil Perusahaan Diperbarui",
+      description: `Nama usaha: ${cleanProfile.name} (${cleanProfile.tagline}).`,
+    });
   };
 
   const resetCompanyProfile = () => {
@@ -155,6 +234,12 @@ export function useAppStore(
       ...prev,
       companyProfile: DEFAULT_COMPANY_PROFILE,
     }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "COMPANY_PROFILE_RESET",
+      title: "Profil Perusahaan Direset",
+      description: "Profil perusahaan dikembalikan ke pengaturan awal.",
+    });
   };
 
   const addInvoice = (
@@ -195,6 +280,14 @@ export function useAppStore(
       amount: totalAmount,
       statusNote: `Jatuh tempo ${dueDate}`,
       targetView: "INVOICE_HISTORY",
+    });
+
+    void logActivity({
+      category: "INVOICE",
+      action: "INVOICE_CREATED",
+      title: "Faktur Baru Dicatat",
+      description: `${customerName} · No. ${invoiceNumber} · ${formatCurrency(totalAmount)} (JT ${dueDate})`,
+      targetId: newInvoice.id,
     });
   };
 
@@ -255,6 +348,22 @@ export function useAppStore(
         count: newInvoices.length,
         statusNote: "Berhasil masuk ke riwayat faktur",
         targetView: "INVOICE_HISTORY",
+      });
+    }
+
+    if (newInvoices.length > 0) {
+      void logActivity({
+        category: "INVOICE",
+        action: newInvoices.length === 1 ? "INVOICE_CREATED" : "INVOICE_BULK_CREATED",
+        title:
+          newInvoices.length === 1
+            ? "Faktur Baru Dicatat"
+            : `${newInvoices.length} Faktur Baru Disimpan`,
+        description:
+          newInvoices.length === 1
+            ? `${newInvoices[0].customerName} · No. ${newInvoices[0].invoiceNumber} · ${formatCurrency(totalNominal)}`
+            : `${uniqueCustomers.length} konsumen · Total ${formatCurrency(totalNominal)}`,
+        targetId: newInvoices[0].id,
       });
     }
   };
@@ -324,6 +433,13 @@ export function useAppStore(
             : "Pembayaran tercatat",
         targetView: "PAYMENT_HISTORY",
       });
+
+      void logActivity({
+        category: "PAYMENT",
+        action: "PAYMENT_BULK_ADDED",
+        title: `Pelunasan Massal (${payments.length} Faktur)`,
+        description: `${custLabel} · Total dibayar ${formatCurrency(totalPaidBatch)} (${paidOffCount} lunas)`,
+      });
     }
   };
 
@@ -371,6 +487,14 @@ export function useAppStore(
             : `Sisa tagihan ${formatCurrency(newRemaining)}`,
         targetView: "PAYMENT_HISTORY",
       });
+
+      void logActivity({
+        category: "PAYMENT",
+        action: "PAYMENT_ADDED",
+        title: newRemaining === 0 ? "Faktur Lunas Terbayar" : "Pembayaran Diterima",
+        description: `${targetInv.customerName} · No. ${targetInv.invoiceNumber} · Bayar ${formatCurrency(amount)} (${date})`,
+        targetId: invoiceId,
+      });
     }
   };
 
@@ -417,6 +541,14 @@ export function useAppStore(
         statusNote: `Tanggal bayar ${newDate}`,
         targetView: "PAYMENT_HISTORY",
       });
+
+      void logActivity({
+        category: "PAYMENT",
+        action: "PAYMENT_UPDATED",
+        title: "Transaksi Pembayaran Diedit",
+        description: `${targetInv.customerName} · No. ${targetInv.invoiceNumber} · Nominal ${formatCurrency(newAmount)} (${newDate})`,
+        targetId: paymentId,
+      });
     }
   };
 
@@ -457,6 +589,16 @@ export function useAppStore(
         statusNote: "Saldo tagihan disesuaikan otomatis",
         targetView: "PAYMENT_HISTORY",
       });
+
+      void logActivity({
+        category: "PAYMENT",
+        action: "PAYMENT_DELETED",
+        title: "Transaksi Pembayaran Dihapus",
+        description: `${targetInv.customerName} · No. ${targetInv.invoiceNumber}${
+          targetPay ? ` · Nominal ${formatCurrency(targetPay.amount)}` : ""
+        }`,
+        targetId: paymentId,
+      });
     }
   };
 
@@ -472,6 +614,12 @@ export function useAppStore(
         return inv;
       });
       return { ...prev, invoices: nextInvoices };
+    });
+    void logActivity({
+      category: "DATA",
+      action: "DUE_DATES_RESET",
+      title: "Reset Jatuh Tempo Massal",
+      description: `Mengatur ulang jatuh tempo ${dataRef.current.invoices.length} faktur menjadi +30 hari.`,
     });
   };
 
@@ -516,6 +664,14 @@ export function useAppStore(
       statusNote: `Jatuh tempo ${dueDate}`,
       targetView: "INVOICE_HISTORY",
     });
+
+    void logActivity({
+      category: "INVOICE",
+      action: "INVOICE_UPDATED",
+      title: "Data Faktur Diedit",
+      description: `${customerName} · No. ${invoiceNumber} · ${formatCurrency(totalAmount)} (JT ${dueDate})`,
+      targetId: invoiceId,
+    });
   };
 
   const deleteInvoice = (invoiceId: string) => {
@@ -537,6 +693,14 @@ export function useAppStore(
         statusNote: "Dihapus dari daftar faktur",
         targetView: "INVOICE_HISTORY",
       });
+
+      void logActivity({
+        category: "INVOICE",
+        action: "INVOICE_DELETED",
+        title: "Faktur Dihapus",
+        description: `${targetInv.customerName} · No. ${targetInv.invoiceNumber} · ${formatCurrency(targetInv.totalAmount)}`,
+        targetId: invoiceId,
+      });
     }
   };
 
@@ -554,6 +718,13 @@ export function useAppStore(
       exportSeparateSheet,
     };
     mutateData((prev) => ({ ...prev, customers: [...prev.customers, newCustomer] }));
+    void logActivity({
+      category: "CUSTOMER",
+      action: "CUSTOMER_CREATED",
+      title: "Konsumen Baru Ditambahkan",
+      description: `Nama konsumen: ${name}${phone ? ` (${phone})` : ""}.`,
+      targetId: newCustomer.id,
+    });
   };
 
   const addCustomers = (customersToAdd: Omit<Customer, "id">[]) => {
@@ -565,6 +736,14 @@ export function useAppStore(
       ...prev,
       customers: [...prev.customers, ...newCustomers],
     }));
+    if (newCustomers.length > 0) {
+      void logActivity({
+        category: "CUSTOMER",
+        action: "CUSTOMER_BULK_CREATED",
+        title: `${newCustomers.length} Konsumen Diimpor`,
+        description: `Menambahkan ${newCustomers.length} data konsumen sekaligus.`,
+      });
+    }
   };
 
   const updateCustomer = (
@@ -580,13 +759,28 @@ export function useAppStore(
         c.id === id ? { ...c, name, phone, address, exportSeparateSheet } : c
       ),
     }));
+    void logActivity({
+      category: "CUSTOMER",
+      action: "CUSTOMER_UPDATED",
+      title: "Data Konsumen Diperbarui",
+      description: `Konsumen "${name}" diperbarui.`,
+      targetId: id,
+    });
   };
 
   const deleteCustomer = (id: string) => {
+    const targetCust = dataRef.current.customers.find((c) => c.id === id);
     mutateData((prev) => ({
       ...prev,
       customers: prev.customers.filter((c) => c.id !== id),
     }));
+    void logActivity({
+      category: "CUSTOMER",
+      action: "CUSTOMER_DELETED",
+      title: "Data Konsumen Dihapus",
+      description: `Konsumen "${targetCust?.name || id}" telah dihapus.`,
+      targetId: id,
+    });
   };
 
   const syncCustomersFromInvoices = (): number => {
@@ -625,6 +819,12 @@ export function useAppStore(
           ...prev,
           customers: nextCustomers,
         };
+      });
+      void logActivity({
+        category: "CUSTOMER",
+        action: "CUSTOMER_SYNCED",
+        title: "Sinkronisasi Konsumen dari Faktur",
+        description: `Menambahkan ${toAddNames.size} konsumen baru dari data faktur.`,
       });
     }
 
@@ -690,6 +890,12 @@ export function useAppStore(
             ? { ...DEFAULT_COMPANY_PROFILE, ...parsed.companyProfile }
             : prev.companyProfile || DEFAULT_COMPANY_PROFILE,
         }));
+        void logActivity({
+          category: "DATA",
+          action: "DATA_RESTORED",
+          title: "Restore Data Cadangan",
+          description: `Memulihkan ${sanitizedInvoices.length} faktur dan ${sanitizedCustomers.length} konsumen.`,
+        });
         return true;
       }
     } catch (e) {

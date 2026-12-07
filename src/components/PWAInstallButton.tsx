@@ -1,10 +1,25 @@
 import React, { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { logActivity } from '../utils/activityLogger';
 import { Download } from 'lucide-react';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  const handleInstallClick = async () => {
+    const accepted = await install();
+    void logActivity({
+      category: 'SETTINGS',
+      action: 'PWA_INSTALL_PROMPT',
+      title: accepted
+        ? 'Instalasi Aplikasi PWA Diterima'
+        : 'Prompt Instalasi Aplikasi PWA Ditutup',
+      description: accepted
+        ? 'Pengguna menyetujui pemasangan aplikasi AF Faktur ke perangkat (PWA).'
+        : 'Pengguna menutup dialog pemasangan aplikasi AF Faktur (PWA).',
+    });
+  };
 
   // If already running as an installed PWA, hide the button
   if (isInstalled) {
@@ -15,7 +30,7 @@ export const PWAInstallButton: React.FC = () => {
   if (isInstallable) {
     return (
       <button
-        onClick={install}
+        onClick={() => void handleInstallClick()}
         className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 transition w-full justify-center md:w-auto"
       >
         <Download size={18} />
@@ -29,7 +44,15 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <>
         <button
-          onClick={() => setShowIOSGuide(true)}
+          onClick={() => {
+            setShowIOSGuide(true);
+            void logActivity({
+              category: 'SETTINGS',
+              action: 'PWA_IOS_GUIDE_OPENED',
+              title: 'Buka Panduan Install iOS (PWA)',
+              description: 'Pengguna membuka panduan pemasangan aplikasi ke layar utama iPhone/iPad.',
+            });
+          }}
           className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 transition w-full justify-center md:w-auto"
         >
           <Download size={18} />

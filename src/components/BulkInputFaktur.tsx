@@ -28,7 +28,12 @@ import {
 } from "lucide-react";
 import { CustomerSelect } from "./CustomerSelect";
 import * as XLSX from "xlsx";
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
+import {
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 
 interface BulkInputFakturProps {
   customers: Customer[];
@@ -58,11 +63,11 @@ export function BulkInputFaktur({
   onSave,
   onCancel,
 }: BulkInputFakturProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const excelImportLocked = isFeatureLocked("BULK_INPUT_EXCEL_IMPORT");
-  const terminLocked = isFeatureLocked("BULK_INPUT_TERMIN");
-  const addGroupLocked = isFeatureLocked("BULK_INPUT_ADD_GROUP");
-  const saveLocked = isFeatureLocked("BULK_INPUT_SAVE");
+  const { isBlocked, requestFeatureAccess } = useFeatureAccess();
+  const excelImportLocked = isBlocked("BULK_INPUT_EXCEL_IMPORT");
+  const terminLocked = isBlocked("BULK_INPUT_TERMIN");
+  const addGroupLocked = isBlocked("BULK_INPUT_ADD_GROUP");
+  const saveLocked = isBlocked("BULK_INPUT_SAVE");
 
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [formNotice, setFormNotice] = useState<{
@@ -150,7 +155,7 @@ export function BulkInputFaktur({
 
   const applyTermToGroup = (groupId: string, term: number) => {
     if (terminLocked) {
-      openLicenseModal("Pengaturan Termin & Jatuh Tempo Cepat");
+      requestFeatureAccess("BULK_INPUT_TERMIN", "Pengaturan Termin & Jatuh Tempo Cepat");
       return;
     }
     setGroups((prev) =>
@@ -206,7 +211,7 @@ export function BulkInputFaktur({
 
   const addRowsToGroup = (groupId: string, count = 1) => {
     if (addGroupLocked) {
-      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      requestFeatureAccess("BULK_INPUT_ADD_GROUP", "Tambah Grup, Tambah Baris & Duplikat");
       return;
     }
     setGroups((prev) =>
@@ -224,7 +229,7 @@ export function BulkInputFaktur({
 
   const duplicateRow = (groupId: string, row: InvoiceRow) => {
     if (addGroupLocked) {
-      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      requestFeatureAccess("BULK_INPUT_ADD_GROUP", "Tambah Grup, Tambah Baris & Duplikat");
       return;
     }
     setGroups((prev) =>
@@ -255,7 +260,7 @@ export function BulkInputFaktur({
 
   const addGroup = () => {
     if (addGroupLocked) {
-      openLicenseModal("Tambah Grup, Tambah Baris & Duplikat");
+      requestFeatureAccess("BULK_INPUT_ADD_GROUP", "Tambah Grup, Tambah Baris & Duplikat");
       return;
     }
     setGroups((prev) => [...prev, createEmptyGroup()]);
@@ -275,7 +280,7 @@ export function BulkInputFaktur({
 
   const downloadTemplate = () => {
     if (excelImportLocked) {
-      openLicenseModal("Impor Faktur Excel & Template Excel");
+      requestFeatureAccess("BULK_INPUT_EXCEL_IMPORT", "Impor Faktur Excel & Template Excel");
       return;
     }
     const todayISO = getTodayLocalISO();
@@ -287,13 +292,24 @@ export function BulkInputFaktur({
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Faktur");
-    XLSX.writeFile(wb, "Template_Import_Faktur.xlsx");
+    const filename = "Template_Import_Faktur.xlsx";
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, filename);
+
+    void logActivity({
+      category: "DATA",
+      action: "DOWNLOAD_INVOICE_TEMPLATE",
+      title: "Download Template Import Faktur (.xlsx)",
+      description: `Mengunduh template Excel ${filename} (${formatFileSize(
+        byteSize
+      )}, sheet "Template_Faktur", 2 baris contoh).`,
+      targetId: filename,
+    });
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (excelImportLocked) {
       e.target.value = "";
-      openLicenseModal("Impor Faktur Excel & Template Excel");
+      requestFeatureAccess("BULK_INPUT_EXCEL_IMPORT", "Impor Faktur Excel & Template Excel");
       return;
     }
     const file = e.target.files?.[0];
@@ -307,12 +323,14 @@ export function BulkInputFaktur({
       try {
         const data = evt.target?.result;
         const wb = XLSX.read(data, { type: "binary" });
-        const ws = wb.Sheets[wb.SheetNames[0]];
+        const sheetName = wb.SheetNames[0] || "Sheet1";
+        const ws = wb.Sheets[sheetName];
         const jsonData = XLSX.utils.sheet_to_json<any>(ws, { header: 1 });
 
         const rows = jsonData.slice(1);
         const errors: string[] = [];
         const groupsByCustomer: Record<string, InvoiceRow[]> = {};
+        let uploadedNominal = 0;
 
         rows.forEach((row, index) => {
           if (!row || row.length === 0) return;
@@ -357,6 +375,7 @@ export function BulkInputFaktur({
           if (!groupsByCustomer[custName]) {
             groupsByCustomer[custName] = [];
           }
+          uploadedNominal += parsedAmount;
           groupsByCustomer[custName].push({
             id: crypto.randomUUID(),
             invoiceNumber: invNum,
@@ -394,10 +413,38 @@ export function BulkInputFaktur({
             type: "success",
             text: `Berhasil memuat ${importedTotal} faktur dari ${newGroups.length} konsumen ke dalam daftar input.`,
           });
-        } else if (errors.length === 0) {
-          setFormNotice({
-            type: "error",
-            text: "Tidak ada data faktur yang valid di file Excel tersebut.",
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_IMPORT_INVOICES_EXCEL",
+            title: `Upload Import Excel Faktur (${importedTotal} Faktur)`,
+            description: `Mengunggah ${file.name} (${formatFileSize(
+              file.size
+            )}, sheet "${sheetName}"). Termuat ${importedTotal} faktur (${
+              newGroups.length
+            } konsumen, total ${formatCurrency(uploadedNominal)})${
+              errors.length > 0 ? `, ${errors.length} baris error dilewati` : ""
+            }.`,
+            targetId: file.name,
+          });
+        } else {
+          if (errors.length === 0) {
+            setFormNotice({
+              type: "error",
+              text: "Tidak ada data faktur yang valid di file Excel tersebut.",
+            });
+          }
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_IMPORT_INVOICES_ERROR",
+            title: `Upload Excel Faktur Gagal Validasi (${file.name})`,
+            description: `File ${file.name} (${formatFileSize(
+              file.size
+            )}, sheet "${sheetName}"): ${
+              errors.length > 0
+                ? `${errors.length} baris error (${errors.slice(0, 2).join("; ")})`
+                : "Tidak ada baris faktur yang valid"
+            }.`,
+            targetId: file.name,
           });
         }
       } catch (err) {
@@ -405,6 +452,15 @@ export function BulkInputFaktur({
         setFormNotice({
           type: "error",
           text: "Gagal membaca file Excel. Pastikan format file .xlsx atau .xls benar.",
+        });
+        void logActivity({
+          category: "DATA",
+          action: "UPLOAD_IMPORT_INVOICES_ERROR",
+          title: `Upload Excel Faktur Gagal Dibaca (${file.name})`,
+          description: `Gagal memproses file ${file.name} (${formatFileSize(
+            file.size
+          )}): ${err instanceof Error ? err.message : "Format file tidak valid"}.`,
+          targetId: file.name,
         });
       }
     };
@@ -415,7 +471,7 @@ export function BulkInputFaktur({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (saveLocked) {
-      openLicenseModal("Simpan Faktur Baru");
+      requestFeatureAccess("BULK_INPUT_SAVE", "Simpan Faktur Baru");
       return;
     }
     setFormNotice(null);
@@ -552,7 +608,11 @@ export function BulkInputFaktur({
                 type="button"
                 onClick={
                   excelImportLocked
-                    ? () => openLicenseModal("Impor Faktur Excel & Template Excel")
+                    ? () =>
+                        requestFeatureAccess(
+                          "BULK_INPUT_EXCEL_IMPORT",
+                          "Impor Faktur Excel & Template Excel"
+                        )
                     : undefined
                 }
                 className={`inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-all whitespace-nowrap shrink-0 ${

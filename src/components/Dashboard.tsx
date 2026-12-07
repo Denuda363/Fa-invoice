@@ -6,16 +6,16 @@ import { format, isSameMonth } from "date-fns";
 import { id } from "date-fns/locale";
 import { motion } from "motion/react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
 
 interface DashboardProps {
   invoices: Invoice[];
 }
 
 export function Dashboard({ invoices }: DashboardProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const kpiLocked = isFeatureLocked("DASHBOARD_KPI");
-  const chartLocked = isFeatureLocked("DASHBOARD_CHART");
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
+  const kpiLocked = isBlocked("DASHBOARD_KPI");
+  const chartLocked = isBlocked("DASHBOARD_CHART");
 
   // Calculate Metrics
   const today = new Date();
@@ -108,16 +108,18 @@ export function Dashboard({ invoices }: DashboardProps) {
                 Kartu Ringkasan KPI Dashboard Dinonaktifkan
               </h3>
               <p className="text-xs text-amber-800">
-                Bagian ringkasan KPI dikunci sementara oleh Developer.
+                {getBlockReason("DASHBOARD_KPI") === "permission"
+                  ? "Bagian ringkasan KPI dibatasi oleh Superuser untuk akun Anda."
+                  : "Bagian ringkasan KPI dikunci sementara oleh Developer."}
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => openLicenseModal("Kartu Ringkasan KPI Dashboard")}
+            onClick={() => requestFeatureAccess("DASHBOARD_KPI", "Kartu Ringkasan KPI Dashboard")}
             className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors"
           >
-            Buka / Aktivasi
+            {getBlockReason("DASHBOARD_KPI") === "permission" ? "Lihat Info Izin" : "Buka / Aktivasi"}
           </button>
         </div>
       ) : (
@@ -197,16 +199,20 @@ export function Dashboard({ invoices }: DashboardProps) {
                 Grafik Statistik Pemasukan vs Tagihan Dinonaktifkan
               </h3>
               <p className="text-xs text-amber-800">
-                Fitur grafik statistik dikunci sementara oleh Developer.
+                {getBlockReason("DASHBOARD_CHART") === "permission"
+                  ? "Fitur grafik statistik dibatasi oleh Superuser untuk akun Anda."
+                  : "Fitur grafik statistik dikunci sementara oleh Developer."}
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => openLicenseModal("Grafik Statistik Pemasukan vs Tagihan")}
+            onClick={() =>
+              requestFeatureAccess("DASHBOARD_CHART", "Grafik Statistik Pemasukan vs Tagihan")
+            }
             className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors"
           >
-            Buka / Aktivasi
+            {getBlockReason("DASHBOARD_CHART") === "permission" ? "Lihat Info Izin" : "Buka / Aktivasi"}
           </button>
         </div>
       ) : (

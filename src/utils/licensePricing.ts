@@ -362,9 +362,10 @@ export const APP_FEATURE_CATALOG: FeatureMeta[] = [
   },
   {
     key: "SETTINGS_LOGIN_TOGGLE",
-    label: "Aktif / Nonaktifkan Fitur Login Aplikasi",
+    label: "Aktif / Nonaktifkan Fitur Login Aplikasi (Premium)",
     category: "Pengaturan & Utilitas",
-    description: "Mengunci tombol aktifkan atau nonaktifkan gerbang login aplikasi di Pengaturan.",
+    description:
+      "Jadikan fitur aktifkan & nonaktifkan login aplikasi sebagai fitur premium berbayar (terkunci sampai aktivasi).",
   },
   {
     key: "SETTINGS_LOGIN_USERNAME",
@@ -393,6 +394,119 @@ export const FEATURE_PARENT_MAP: Partial<Record<AppFeatureKey, AppFeatureKey>> =
     }
     return acc;
   }, {} as Partial<Record<AppFeatureKey, AppFeatureKey>>);
+
+export const ALL_APP_FEATURE_KEYS: AppFeatureKey[] = APP_FEATURE_CATALOG.map(
+  (item) => item.key
+);
+
+export interface AccountPermissionPreset {
+  id: string;
+  label: string;
+  description: string;
+  permissions: AppFeatureKey[];
+}
+
+export const ACCOUNT_PERMISSION_PRESETS: AccountPermissionPreset[] = [
+  {
+    id: "full_standard",
+    label: "Akses Standar Penuh",
+    description: "Semua modul & fitur operasional (kecuali kontrol Superuser & Log Aktivitas).",
+    permissions: ALL_APP_FEATURE_KEYS,
+  },
+  {
+    id: "cashier",
+    label: "Kasir & Pembayaran",
+    description: "Dashboard, Input Faktur, lihat faktur/konsumen, proses bayar & ekspor.",
+    permissions: [
+      "DASHBOARD",
+      "DASHBOARD_KPI",
+      "DASHBOARD_CHART",
+      "BULK_INPUT_INVOICE",
+      "BULK_INPUT_SAVE",
+      "BULK_INPUT_ADD_GROUP",
+      "BULK_INPUT_TERMIN",
+      "INVOICE_HISTORY",
+      "INVOICE_SEARCH_FILTER",
+      "INVOICE_VIEW_PAYMENT_HISTORY",
+      "INVOICE_CUSTOMER_REKAP_TAB",
+      "PAYMENT_HISTORY",
+      "PAYMENT_SEARCH_FILTER",
+      "PAYMENT_CUSTOMER_REKAP_TAB",
+      "CUSTOMERS",
+      "CUSTOMER_ANALYTICS",
+      "REPORTS",
+      "REPORTS_ADVANCED_FILTER",
+      "REPORT_SINGLE_PAY",
+      "REPORT_BULK_PAY",
+      "EXPORT_PRINT",
+      "EXPORT_EXCEL",
+      "EXPORT_PDF",
+      "EXPORT_TXT",
+      "SETTINGS_GUIDE",
+      "UTILITY_NOTIFICATIONS",
+    ],
+  },
+  {
+    id: "admin_faktur",
+    label: "Admin Faktur & Konsumen",
+    description: "Kelola faktur & konsumen penuh, ekspor laporan, tanpa hapus bayar atau reset data.",
+    permissions: [
+      "DASHBOARD",
+      "DASHBOARD_KPI",
+      "DASHBOARD_CHART",
+      "BULK_INPUT_INVOICE",
+      "BULK_INPUT_SAVE",
+      "BULK_INPUT_ADD_GROUP",
+      "BULK_INPUT_TERMIN",
+      "BULK_INPUT_EXCEL_IMPORT",
+      "INVOICE_HISTORY",
+      "INVOICE_SEARCH_FILTER",
+      "INVOICE_EDIT",
+      "INVOICE_DELETE",
+      "INVOICE_VIEW_PAYMENT_HISTORY",
+      "INVOICE_CUSTOMER_REKAP_TAB",
+      "PAYMENT_HISTORY",
+      "PAYMENT_SEARCH_FILTER",
+      "PAYMENT_CUSTOMER_REKAP_TAB",
+      "CUSTOMERS",
+      "CUSTOMER_ADD",
+      "CUSTOMER_EDIT",
+      "CUSTOMER_DELETE",
+      "CUSTOMER_IMPORT_SYNC",
+      "CUSTOMER_ANALYTICS",
+      "REPORTS",
+      "REPORTS_ADVANCED_FILTER",
+      "EXPORT_PRINT",
+      "EXPORT_EXCEL",
+      "EXPORT_PDF",
+      "EXPORT_TXT",
+      "SETTINGS_GUIDE",
+      "UTILITY_NOTIFICATIONS",
+    ],
+  },
+  {
+    id: "readonly",
+    label: "Lihat & Pantau Saja",
+    description: "Hanya melihat dashboard, riwayat, konsumen, dan laporan tanpa mengubah data.",
+    permissions: [
+      "DASHBOARD",
+      "DASHBOARD_KPI",
+      "DASHBOARD_CHART",
+      "INVOICE_HISTORY",
+      "INVOICE_SEARCH_FILTER",
+      "INVOICE_VIEW_PAYMENT_HISTORY",
+      "INVOICE_CUSTOMER_REKAP_TAB",
+      "PAYMENT_HISTORY",
+      "PAYMENT_SEARCH_FILTER",
+      "PAYMENT_CUSTOMER_REKAP_TAB",
+      "CUSTOMERS",
+      "CUSTOMER_ANALYTICS",
+      "REPORTS",
+      "REPORTS_ADVANCED_FILTER",
+      "SETTINGS_GUIDE",
+    ],
+  },
+];
 
 export const DEFAULT_PRICING_PLANS: ActivationPricingPlan[] = [
   {

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   deleteDoc,
@@ -27,6 +27,11 @@ import {
   LockMode,
 } from "../types";
 import {
+  apiFetch,
+  requestDeveloperSessionToken,
+  setDeveloperSessionToken,
+} from "../utils/authSessionBridge";
+import {
   generateActivationCodeString,
   hashDeveloperPin,
   normalizeActivationCode,
@@ -46,6 +51,8 @@ import {
   formatRemainingValidity,
   RemainingValidityInfo,
 } from "../utils/licensePricing";
+import { logActivity } from "../utils/activityLogger";
+import { useDatabase } from "./DatabaseContext";
 
 const LICENSE_CACHE_KEY = "af_faktur_license_config_v1";
 const MY_ORDER_IDS_STORAGE_KEY = "af_faktur_my_order_ids_v1";
@@ -248,6 +255,7 @@ interface LicenseContextValue {
 const LicenseContext = createContext<LicenseContextValue | undefined>(undefined);
 
 export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { activeProvider, resyncVersion } = useDatabase();
   const [config, setConfig] = useState<DeveloperLicenseConfig>(() => loadCachedLicenseConfig());
   const [isLicenseLoading, setIsLicenseLoading] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -275,6 +283,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const pinCooldownUntilRef = useRef(0);
   const configRef = useRef(config);
   configRef.current = config;
+  const activeProviderRef = useRef(activeProvider);
+  activeProviderRef.current = activeProvider;
 
   const markCodeUsedLocal = (normalizedCode: string) => {
     if (!normalizedCode) return;
@@ -300,8 +310,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => window.clearInterval(timer);
   }, [config.licenseStatus.isLifetime, config.licenseStatus.expiresAt]);
 
-  // Real-time sync appConfig/developerLicense from Firestore
+  // Real-time sync appConfig/developerLicense from Firestore when Firebase active
   useEffect(() => {
+    if (activeProvider !== "firebase") return;
+
+    setIsLicenseLoading(true);
     const docRef = doc(db, "appConfig", "developerLicense");
     const unsubscribe = onSnapshot(
       docRef,
@@ -330,10 +343,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [activeProvider, resyncVersion]);
 
-  // Only fetch/listen to full activationCodes collection when Developer Mode is PIN-unlocked
+  // Only fetch/listen to full activationCodes collection when Developer Mode is PIN-unlocked (Firebase)
   useEffect(() => {
+    if (activeProvider !== "firebase") return;
     if (!isDeveloperUnlocked) {
       setActivationCodes([]);
       return;
@@ -361,10 +375,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
 
     return () => unsubscribe();
-  }, [isDeveloperUnlocked]);
+  }, [activeProvider, resyncVersion, isDeveloperUnlocked]);
 
-  // Real-time sync ONLY for user's own local order IDs
+  // Real-time sync ONLY for user's own local order IDs (Firebase)
   useEffect(() => {
+    if (activeProvider !== "firebase") return;
     if (myOrderIds.length === 0) {
       setMyOrders([]);
       return;
@@ -394,10 +409,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       unsubs.forEach((unsub) => unsub());
     };
-  }, [myOrderIds]);
+  }, [activeProvider, resyncVersion, myOrderIds]);
 
-  // Real-time sync ALL activationOrders ONLY when Developer Mode is PIN-unlocked
+  // Real-time sync ALL activationOrders ONLY when Developer Mode is PIN-unlocked (Firebase)
   useEffect(() => {
+    if (activeProvider !== "firebase") return;
     if (!isDeveloperUnlocked) {
       setActivationOrders([]);
       return;
@@ -425,7 +441,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
 
     return () => unsubscribe();
-  }, [isDeveloperUnlocked]);
+  }, [activeProvider, resyncVersion, isDeveloperUnlocked]);
 
   // Watch activationCodes status for user's own issued codes so used codes are hidden in real-time
   const myIssuedCodesKey = useMemo(
@@ -439,6 +455,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   useEffect(() => {
+    if (activeProvider !== "firebase") return;
     const codes = myIssuedCodesKey ? myIssuedCodesKey.split(",").filter(Boolean) : [];
     if (codes.length === 0) {
       setIssuedCodeStatusMap({});
@@ -466,7 +483,85 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       unsubs.forEach((unsub) => unsub());
     };
-  }, [myIssuedCodesKey]);
+  }, [activeProvider, resyncVersion, myIssuedCodesKey]);
+
+  const fetchSupabaseLicenseBundle = useCallback(async () => {
+    if (activeProviderRef.current !== "supabase") return;
+    try {
+      if (isDeveloperUnlocked) {
+        setIsLoadingCodes(true);
+        setIsLoadingOrders(true);
+      }
+      const params = new URLSearchParams();
+      if (myOrderIds.length > 0) {
+        params.set("orderIds", myOrderIds.join(","));
+      }
+      if (myIssuedCodesKey) {
+        params.set("codes", myIssuedCodesKey);
+      }
+      const res = await apiFetch(`/api/supabase/license-bundle?${params.toString()}`, {
+        preferDeveloperToken: isDeveloperUnlocked,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        config?: Partial<DeveloperLicenseConfig> | null;
+        myOrders?: ActivationOrder[];
+        issuedCodeStatuses?: Record<string, "UNUSED" | "USED" | "REVOKED" | "DELETED">;
+        activationCodes?: ActivationCodeRecord[];
+        activationOrders?: ActivationOrder[];
+      };
+
+      if (json.config) {
+        const merged = mergeWithDefaults(json.config);
+        saveCachedLicenseConfig(merged);
+        setConfig(merged);
+      }
+      if (Array.isArray(json.myOrders)) {
+        setMyOrders(json.myOrders);
+      }
+      if (json.issuedCodeStatuses) {
+        setIssuedCodeStatusMap(json.issuedCodeStatuses);
+      }
+      if (isDeveloperUnlocked) {
+        if (Array.isArray(json.activationCodes)) {
+          setActivationCodes(json.activationCodes);
+        }
+        if (Array.isArray(json.activationOrders)) {
+          setActivationOrders(json.activationOrders);
+        }
+      } else {
+        setActivationCodes([]);
+        setActivationOrders([]);
+      }
+    } catch (err) {
+      console.error("Failed fetching Supabase license bundle:", err);
+    } finally {
+      setIsLicenseLoading(false);
+      setIsLoadingCodes(false);
+      setIsLoadingOrders(false);
+    }
+  }, [isDeveloperUnlocked, myOrderIds, myIssuedCodesKey]);
+
+  // Supabase mode license sync
+  useEffect(() => {
+    if (activeProvider !== "supabase") return;
+
+    setIsLicenseLoading(true);
+    void fetchSupabaseLicenseBundle();
+
+    const hasPending = myOrders.some((o) => o.status === "PENDING");
+    const intervalMs = isDeveloperUnlocked || hasPending ? 5000 : 15000;
+    const timer = window.setInterval(() => {
+      void fetchSupabaseLicenseBundle();
+    }, intervalMs);
+    const onFocus = () => void fetchSupabaseLicenseBundle();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [activeProvider, resyncVersion, fetchSupabaseLicenseBundle, isDeveloperUnlocked, myOrders]);
 
   const usedCodeSet = useMemo(() => {
     const set = new Set<string>();
@@ -570,10 +665,17 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const lockDeveloperSession = () => {
+    setDeveloperSessionToken(null);
     setIsDeveloperConsoleOpen(false);
     setIsDeveloperUnlocked(false);
     setActivationCodes([]);
     setActivationOrders([]);
+    void logActivity({
+      category: "AUTH",
+      action: "DEV_MODE_LOCKED",
+      title: "Sesi Mode Developer Dikunci",
+      description: "Pengguna mengunci kembali konsol Mode Developer.",
+    });
   };
 
   const verifyAndUnlockDeveloper = async (
@@ -582,6 +684,12 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentNow = Date.now();
     if (pinCooldownUntilRef.current > currentNow) {
       const secs = Math.ceil((pinCooldownUntilRef.current - currentNow) / 1000);
+      void logActivity({
+        category: "AUTH",
+        action: "DEV_MODE_UNLOCK_FAILED",
+        title: "Akses Mode Developer Ditolak (Cooldown)",
+        description: `Percobaan memasukkan PIN Developer saat cooldown aktif (sisa ${secs} detik).`,
+      });
       return {
         ok: false,
         cooldownSeconds: secs,
@@ -597,6 +705,12 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const valid = await verifyDeveloperPin(cleanPin, configRef.current.customPinHash);
     if (!valid) {
       failedPinAttemptsRef.current += 1;
+      void logActivity({
+        category: "AUTH",
+        action: "DEV_MODE_UNLOCK_FAILED",
+        title: "PIN Developer Salah",
+        description: `Percobaan membuka Mode Developer gagal (percobaan ke-${failedPinAttemptsRef.current}/${MAX_PIN_ATTEMPTS}).`,
+      });
       if (failedPinAttemptsRef.current >= MAX_PIN_ATTEMPTS) {
         pinCooldownUntilRef.current = Date.now() + PIN_COOLDOWN_MS;
         failedPinAttemptsRef.current = 0;
@@ -612,11 +726,18 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
     }
 
+    await requestDeveloperSessionToken(cleanPin);
     failedPinAttemptsRef.current = 0;
     pinCooldownUntilRef.current = 0;
     setIsDeveloperUnlocked(true);
     setIsPinModalOpen(false);
     setIsDeveloperConsoleOpen(true);
+    void logActivity({
+      category: "AUTH",
+      action: "DEV_MODE_UNLOCKED",
+      title: "Mode Developer Dibuka",
+      description: "Verifikasi PIN Developer berhasil dan konsol pengembang dibuka.",
+    });
     return { ok: true };
   };
 
@@ -627,6 +748,20 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     saveCachedLicenseConfig(cleanNext);
     setConfig(cleanNext);
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch("/api/supabase/license/config", {
+        method: "PUT",
+        preferDeveloperToken: true,
+        body: JSON.stringify({ config: cleanNext }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal menyimpan konfigurasi lisensi ke Supabase.");
+      }
+      return;
+    }
+
     try {
       await setDoc(doc(db, "appConfig", "developerLicense"), cleanNext);
     } catch (error) {
@@ -642,6 +777,59 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return {
         ok: false,
         message: "Format kode aktivasi tidak valid. Periksa kembali kode Anda.",
+      };
+    }
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch("/api/supabase/license/redeem", {
+        method: "POST",
+        body: JSON.stringify({
+          code: normalized,
+          fallbackConfig: configRef.current,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        alreadyUsed?: boolean;
+        message?: string;
+        config?: DeveloperLicenseConfig;
+      };
+      if (!json.ok) {
+        if (json.alreadyUsed) {
+          markCodeUsedLocal(normalized);
+        }
+        void logActivity({
+          category: "SETTINGS",
+          action: "LICENSE_REDEEM_FAILED",
+          title: `Aktivasi Kode Gagal (${normalized})`,
+          description: json.message || "Gagal mengaktivasi kode pada Supabase.",
+          targetId: normalized,
+        });
+        return {
+          ok: false,
+          message: json.message || "Gagal mengaktivasi kode pada Supabase.",
+        };
+      }
+      markCodeUsedLocal(normalized);
+      if (json.config) {
+        const merged = mergeWithDefaults(json.config);
+        saveCachedLicenseConfig(merged);
+        setConfig(merged);
+      }
+      setNowMs(Date.now());
+      void fetchSupabaseLicenseBundle();
+      void logActivity({
+        category: "SETTINGS",
+        action: "LICENSE_REDEEM_SUCCESS",
+        title: `Aktivasi Lisensi Berhasil (${normalized})`,
+        description: `${json.message || "Aktivasi aplikasi berhasil!"} Paket: ${
+          json.config?.licenseStatus?.planLabel || "-"
+        }.`,
+        targetId: normalized,
+      });
+      return {
+        ok: true,
+        message: json.message || "Aktivasi aplikasi berhasil!",
       };
     }
 
@@ -749,6 +937,13 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if ("alreadyUsed" in txResult && txResult.alreadyUsed) {
           markCodeUsedLocal(normalized);
         }
+        void logActivity({
+          category: "SETTINGS",
+          action: "LICENSE_REDEEM_FAILED",
+          title: `Aktivasi Kode Gagal (${normalized})`,
+          description: txResult.message,
+          targetId: normalized,
+        });
         return { ok: false, message: txResult.message };
       }
 
@@ -756,6 +951,16 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       saveCachedLicenseConfig(txResult.nextConfig);
       setConfig(txResult.nextConfig);
       setNowMs(Date.now());
+
+      void logActivity({
+        category: "SETTINGS",
+        action: "LICENSE_REDEEM_SUCCESS",
+        title: `Aktivasi Lisensi Berhasil (${normalized})`,
+        description: `Paket: ${txResult.nextConfig.licenseStatus.planLabel} (${
+          txResult.isLifetime ? "Permanen" : txResult.durLabel
+        }). Seluruh fitur aplikasi dibuka.`,
+        targetId: normalized,
+      });
 
       return {
         ok: true,
@@ -797,6 +1002,49 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!isFreePackage && !buyerWhatsapp && !buyerEmail) {
       throw new Error("Isi minimal Nomor WhatsApp atau Email agar kode aktivasi dapat dikirim.");
     }
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch("/api/supabase/license/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          planId: input.planId,
+          buyerName,
+          buyerWhatsapp,
+          buyerEmail,
+          paymentMethod,
+          paymentNote,
+          fallbackConfig: configRef.current,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        order?: ActivationOrder;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.order) {
+        throw new Error(json.error || "Gagal membuat pesanan paket di Supabase.");
+      }
+      const nextIds = [json.order.id, ...myOrderIds.filter((id) => id !== json.order!.id)].slice(
+        0,
+        15
+      );
+      saveMyOrderIds(nextIds);
+      setMyOrderIds(nextIds);
+      setMyOrders((prev) => [json.order!, ...prev.filter((o) => o.id !== json.order!.id)]);
+      void logActivity({
+        category: "SETTINGS",
+        action: "LICENSE_ORDER_CREATED",
+        title: `Pesanan Paket Aktivasi (${json.order.orderNumber})`,
+        description: `Pemesan: ${json.order.buyerName} | Paket: ${json.order.planName} | Harga: Rp ${json.order.finalPrice.toLocaleString(
+          "id-ID"
+        )} | Status: ${json.order.status}${
+          json.order.issuedCode ? ` | Kode otomatis: ${json.order.issuedCode}` : ""
+        }.`,
+        targetId: json.order.orderNumber,
+      });
+      return json.order;
+    }
+
     const isLifetime = plan.durationType === "lifetime";
     const durationUnit: DurationUnit = isLifetime ? "days" : plan.durationUnit || "days";
     const durationValue = isLifetime
@@ -882,6 +1130,15 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const nextIds = [orderId, ...myOrderIds.filter((id) => id !== orderId)].slice(0, 15);
       saveMyOrderIds(nextIds);
       setMyOrderIds(nextIds);
+      void logActivity({
+        category: "SETTINGS",
+        action: "LICENSE_ORDER_CREATED",
+        title: `Pesanan Paket Aktivasi (${orderNumber})`,
+        description: `Pemesan: ${buyerName} | Paket: ${plan.name} | Harga: Rp ${pricing.finalPrice.toLocaleString(
+          "id-ID"
+        )} | Status: APPROVED (Otomatis) | Kode: ${issuedCode}.`,
+        targetId: orderNumber,
+      });
       return orderRecord;
     }
 
@@ -919,6 +1176,15 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextIds = [orderId, ...myOrderIds.filter((id) => id !== orderId)].slice(0, 15);
     saveMyOrderIds(nextIds);
     setMyOrderIds(nextIds);
+    void logActivity({
+      category: "SETTINGS",
+      action: "LICENSE_ORDER_CREATED",
+      title: `Pesanan Paket Aktivasi (${orderNumber})`,
+      description: `Pemesan: ${buyerName} | Paket: ${plan.name} | Harga: Rp ${pricing.finalPrice.toLocaleString(
+        "id-ID"
+      )} | Metode: ${paymentMethod} | Status: PENDING.`,
+      targetId: orderNumber,
+    });
     return pendingOrder;
   };
 
@@ -946,6 +1212,19 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       lockMode,
       lockedFeatures: lockMode === "partial" ? lockedFeatures : [],
       lockMessage: lockMessage.trim() || DEFAULT_DEVELOPER_LICENSE_CONFIG.lockMessage,
+    });
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_LOCK_SETTINGS_UPDATED",
+      title: `Pengaturan Kunci Fitur Developer (${lockMode.toUpperCase()})`,
+      description: `Mode kunci: ${lockMode} | Fitur terkunci (${
+        lockMode === "partial" ? lockedFeatures.length : lockMode === "all" ? "semua" : 0
+      }): ${
+        lockMode === "partial" && lockedFeatures.length > 0
+          ? lockedFeatures.slice(0, 12).join(", ") +
+            (lockedFeatures.length > 12 ? ` (+${lockedFeatures.length - 12} lagi)` : "")
+          : "-"
+      }.`,
     });
   };
 
@@ -1033,6 +1312,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       licenseStatus: nextStatus,
     });
     setNowMs(Date.now());
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_VALIDITY_UPDATED",
+      title: `Masa Aktif Lisensi Diubah (${nextStatus.planLabel})`,
+      description: `Mode: ${params.mode} | Berlaku s/d: ${
+        nextStatus.isLifetime ? "Permanen" : nextStatus.expiresAt || "Berakhir"
+      }.`,
+    });
   };
 
   const cancelActiveLicense = async (customMessage?: string) => {
@@ -1060,6 +1347,12 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAt: nowIso,
     });
     setNowMs(Date.now());
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_LICENSE_REVOKED",
+      title: "Aktivasi Aplikasi Dibatalkan oleh Developer",
+      description: `Aplikasi dikunci penuh (lockMode: all). Pesan: ${revokeMsg.slice(0, 200)}`,
+    });
   };
 
   const createActivationCodes = async (
@@ -1108,11 +1401,47 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activatedExpiresAt: null,
       };
       created.push(record);
-      batch.set(doc(db, ACTIVATION_CODES_COLLECTION, record.id), record);
+      if (activeProviderRef.current !== "supabase") {
+        batch.set(doc(db, ACTIVATION_CODES_COLLECTION, record.id), record);
+      }
+    }
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch("/api/supabase/license/codes", {
+        method: "POST",
+        preferDeveloperToken: true,
+        body: JSON.stringify({ records: created }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal membuat kode aktivasi di Supabase.");
+      }
+      setActivationCodes((prev) => [...created, ...prev]);
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_CODES_CREATED",
+        title: `Buat ${created.length} Kode Aktivasi Baru`,
+        description: `Paket: ${created[0]?.planName || "-"} (${durLabel}) | Kode: ${created
+          .slice(0, 3)
+          .map((c) => c.code)
+          .join(", ")}${created.length > 3 ? ` (+${created.length - 3} lainnya)` : ""}.`,
+        targetId: created[0]?.code || "",
+      });
+      return created;
     }
 
     try {
       await batch.commit();
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_CODES_CREATED",
+        title: `Buat ${created.length} Kode Aktivasi Baru`,
+        description: `Paket: ${created[0]?.planName || "-"} (${durLabel}) | Kode: ${created
+          .slice(0, 3)
+          .map((c) => c.code)
+          .join(", ")}${created.length > 3 ? ` (+${created.length - 3} lainnya)` : ""}.`,
+        targetId: created[0]?.code || "",
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, ACTIVATION_CODES_COLLECTION);
     }
@@ -1128,8 +1457,39 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (existing?.status === "USED") {
       throw new Error("Kode aktivasi yang sudah dipakai tidak dapat digunakan kembali.");
     }
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch(`/api/supabase/license/codes/${encodeURIComponent(codeId)}`, {
+        method: "PATCH",
+        preferDeveloperToken: true,
+        body: JSON.stringify({ status }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal memperbarui status kode di Supabase.");
+      }
+      setActivationCodes((prev) =>
+        prev.map((c) => (c.id === codeId ? { ...c, status } : c))
+      );
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_CODE_STATUS_UPDATED",
+        title: `Status Kode ${codeId} Diubah ke ${status}`,
+        description: `Kode aktivasi ${codeId} diubah statusnya menjadi ${status}.`,
+        targetId: codeId,
+      });
+      return;
+    }
+
     try {
       await updateDoc(doc(db, ACTIVATION_CODES_COLLECTION, codeId), { status });
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_CODE_STATUS_UPDATED",
+        title: `Status Kode ${codeId} Diubah ke ${status}`,
+        description: `Kode aktivasi ${codeId} diubah statusnya menjadi ${status}.`,
+        targetId: codeId,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${ACTIVATION_CODES_COLLECTION}/${codeId}`);
     }
@@ -1137,8 +1497,36 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteActivationCode = async (codeId: string) => {
     assertDev();
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch(`/api/supabase/license/codes/${encodeURIComponent(codeId)}`, {
+        method: "DELETE",
+        preferDeveloperToken: true,
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal menghapus kode dari Supabase.");
+      }
+      setActivationCodes((prev) => prev.filter((c) => c.id !== codeId));
+      void logActivity({
+        category: "DATA",
+        action: "DEV_CODE_DELETED",
+        title: `Hapus Kode Aktivasi (${codeId})`,
+        description: `Developer menghapus kode aktivasi ${codeId}.`,
+        targetId: codeId,
+      });
+      return;
+    }
+
     try {
       await deleteDoc(doc(db, ACTIVATION_CODES_COLLECTION, codeId));
+      void logActivity({
+        category: "DATA",
+        action: "DEV_CODE_DELETED",
+        title: `Hapus Kode Aktivasi (${codeId})`,
+        description: `Developer menghapus kode aktivasi ${codeId}.`,
+        targetId: codeId,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${ACTIVATION_CODES_COLLECTION}/${codeId}`);
     }
@@ -1146,9 +1534,17 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const savePricingPlans = async (plans: ActivationPricingPlan[]) => {
     assertDev();
+    const sliced = plans.slice(0, 30);
     await persistConfig({
       ...configRef.current,
-      pricingPlans: plans.slice(0, 30),
+      pricingPlans: sliced,
+    });
+    const activeCount = sliced.filter((p) => p.isActive).length;
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_PRICING_UPDATED",
+      title: `Daftar Paket Harga Lisensi Diperbarui (${sliced.length} Paket)`,
+      description: `Menyimpan ${sliced.length} paket harga (${activeCount} aktif).`,
     });
   };
 
@@ -1165,6 +1561,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         note: promo.note.trim().slice(0, 300),
       },
     });
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_PROMO_UPDATED",
+      title: `Pengaturan Promo Global ${promo.active ? "Diaktifkan" : "Dinonaktifkan"}`,
+      description: `Promo "${promo.title.trim() || "-"}" | Diskon ${promo.discountPercent || 0}% | S/d ${
+        promo.endDate || "-"
+      }.`,
+    });
   };
 
   const saveDeveloperContact = async (contact: DeveloperContactConfig) => {
@@ -1178,6 +1582,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         paymentNote: contact.paymentNote.trim().slice(0, 400),
       },
     });
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_CONTACT_UPDATED",
+      title: "Kontak & Info Pembayaran Developer Diperbarui",
+      description: `Nama: ${contact.displayName.trim() || "Denuda"} | WA: ${
+        contact.whatsapp.trim() || "-"
+      } | Email: ${contact.email.trim() || "-"}.`,
+    });
   };
 
   const saveAutoFulfillSetting = async (enabled: boolean) => {
@@ -1186,6 +1598,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...configRef.current,
       autoFulfillOrders: Boolean(enabled),
     });
+    void logActivity({
+      category: "SETTINGS",
+      action: "DEV_AUTO_FULFILL_UPDATED",
+      title: `Auto-Terbit Kode Aktivasi ${enabled ? "Diaktifkan" : "Dinonaktifkan"}`,
+      description: enabled
+        ? "Pesanan paket baru akan langsung menerbitkan kode aktivasi otomatis."
+        : "Pesanan paket berbayar membutuhkan verifikasi manual Developer.",
+    });
   };
 
   const approveActivationOrder = async (
@@ -1193,6 +1613,35 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     adminNote?: string
   ): Promise<string> => {
     assertDev();
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch(
+        `/api/supabase/license/orders/${encodeURIComponent(orderId)}`,
+        {
+          method: "PATCH",
+          preferDeveloperToken: true,
+          body: JSON.stringify({ action: "approve", adminNote }),
+        }
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        issuedCode?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.issuedCode) {
+        throw new Error(json.error || "Gagal menyetujui pesanan di Supabase.");
+      }
+      void fetchSupabaseLicenseBundle();
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_ORDER_APPROVED",
+        title: `Pesanan Aktivasi Disetujui (${orderId})`,
+        description: `Kode diterbitkan: ${json.issuedCode}. Catatan: ${adminNote?.trim() || "-"}`,
+        targetId: orderId,
+      });
+      return json.issuedCode;
+    }
+
     const orderRef = doc(db, ACTIVATION_ORDERS_COLLECTION, orderId);
 
     try {
@@ -1250,6 +1699,13 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         return code;
       });
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_ORDER_APPROVED",
+        title: `Pesanan Aktivasi Disetujui (${orderId})`,
+        description: `Kode diterbitkan: ${issuedCode}. Catatan: ${adminNote?.trim() || "-"}`,
+        targetId: orderId,
+      });
       return issuedCode;
     } catch (error) {
       if (error instanceof Error && (error.message.includes("tidak ditemukan") || error.message.includes("sudah diproses"))) {
@@ -1261,6 +1717,31 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const rejectActivationOrder = async (orderId: string, adminNote?: string) => {
     assertDev();
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch(
+        `/api/supabase/license/orders/${encodeURIComponent(orderId)}`,
+        {
+          method: "PATCH",
+          preferDeveloperToken: true,
+          body: JSON.stringify({ action: "reject", adminNote }),
+        }
+      );
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal menolak pesanan di Supabase.");
+      }
+      void fetchSupabaseLicenseBundle();
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_ORDER_REJECTED",
+        title: `Pesanan Aktivasi Ditolak (${orderId})`,
+        description: `Alasan: ${adminNote?.trim() || "Bukti pembayaran belum sesuai."}`,
+        targetId: orderId,
+      });
+      return;
+    }
+
     try {
       await updateDoc(doc(db, ACTIVATION_ORDERS_COLLECTION, orderId), {
         status: "REJECTED",
@@ -1269,6 +1750,13 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ).slice(0, 300),
         processedAt: new Date().toISOString(),
       });
+      void logActivity({
+        category: "SETTINGS",
+        action: "DEV_ORDER_REJECTED",
+        title: `Pesanan Aktivasi Ditolak (${orderId})`,
+        description: `Alasan: ${adminNote?.trim() || "Bukti pembayaran belum sesuai."}`,
+        targetId: orderId,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${ACTIVATION_ORDERS_COLLECTION}/${orderId}`);
     }
@@ -1276,8 +1764,39 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteActivationOrder = async (orderId: string) => {
     assertDev();
+
+    if (activeProviderRef.current === "supabase") {
+      const res = await apiFetch(
+        `/api/supabase/license/orders/${encodeURIComponent(orderId)}`,
+        {
+          method: "DELETE",
+          preferDeveloperToken: true,
+        }
+      );
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Gagal menghapus pesanan di Supabase.");
+      }
+      setActivationOrders((prev) => prev.filter((o) => o.id !== orderId));
+      void logActivity({
+        category: "DATA",
+        action: "DEV_ORDER_DELETED",
+        title: `Pesanan Aktivasi Dihapus (${orderId})`,
+        description: `Developer menghapus data pesanan ${orderId}.`,
+        targetId: orderId,
+      });
+      return;
+    }
+
     try {
       await deleteDoc(doc(db, ACTIVATION_ORDERS_COLLECTION, orderId));
+      void logActivity({
+        category: "DATA",
+        action: "DEV_ORDER_DELETED",
+        title: `Pesanan Aktivasi Dihapus (${orderId})`,
+        description: `Developer menghapus data pesanan ${orderId}.`,
+        targetId: orderId,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${ACTIVATION_ORDERS_COLLECTION}/${orderId}`);
     }
@@ -1289,6 +1808,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await persistConfig({
       ...configRef.current,
       customPinHash,
+    });
+    void logActivity({
+      category: "ACCOUNT",
+      action: "DEV_PIN_CHANGED",
+      title: customPinHash ? "PIN Mode Developer Diperbarui" : "PIN Mode Developer Direset ke Bawaan",
+      description: customPinHash
+        ? "Developer menetapkan PIN akses kustom baru."
+        : "Developer mereset PIN kembali ke konfigurasi standar.",
     });
   };
 

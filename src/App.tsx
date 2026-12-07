@@ -24,6 +24,8 @@ import {
 } from "./components/LicenseStatusBanner";
 import { DeveloperPinModal } from "./components/DeveloperPinModal";
 import { DeveloperModeModal } from "./components/DeveloperModeModal";
+import { ActivityLogView } from "./components/ActivityLogView";
+import { PermissionDeniedModal } from "./components/PermissionDeniedModal";
 import {
   PageTransitionStage,
   RouteProgressSweep,
@@ -36,8 +38,10 @@ import {
 import { NavbarProvider, useNavbar } from "./context/NavbarContext";
 import { ClockProvider, useClock } from "./context/ClockContext";
 import { NotificationProvider, useNotifications } from "./context/NotificationContext";
+import { DatabaseProviderComponent } from "./context/DatabaseContext";
 import { LicenseProvider, useLicense } from "./context/LicenseContext";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { useFeatureAccess } from "./hooks/useFeatureAccess";
 import {
   LayoutDashboard,
   FilePlus,
@@ -53,6 +57,7 @@ import {
   Layout,
   Lock,
   LogOut,
+  Activity,
 } from "lucide-react";
 import { cn } from "./utils";
 
@@ -63,18 +68,20 @@ function AppContent() {
   const { clockSettings } = useClock();
   const {
     isFullyLocked,
-    isFeatureLocked,
     openDeveloperGate,
   } = useLicense();
   const {
     isAuthLoading,
     isLoginRequired,
+    isSuperuser,
+    currentUser,
     shouldShowLoginScreen,
     logout,
   } = useAuth();
-  const clockLocked = isFeatureLocked("SETTINGS_CLOCK");
-  const notificationsLocked = isFeatureLocked("UTILITY_NOTIFICATIONS");
-  const pwaLocked = isFeatureLocked("UTILITY_PWA_INSTALL");
+  const { isBlocked, getBlockReason } = useFeatureAccess();
+  const clockLocked = isBlocked("SETTINGS_CLOCK");
+  const notificationsLocked = isBlocked("UTILITY_NOTIFICATIONS");
+  const pwaLocked = isBlocked("UTILITY_PWA_INSTALL");
   const [view, setView] = useState<ViewState>("DASHBOARD");
   const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
   const [historyInvoice, setHistoryInvoice] = useState<Invoice | null>(null);
@@ -135,6 +142,12 @@ function AppContent() {
     if (appleIcon) appleIcon.href = iconHref;
   }, [companyName, companyTagline, companyIcon]);
 
+  useEffect(() => {
+    if (view === "ACTIVITY_LOG" && !isSuperuser) {
+      setView("DASHBOARD");
+    }
+  }, [view, isSuperuser]);
+
   const navigation: {
     name: string;
     id: ViewState;
@@ -147,6 +160,9 @@ function AppContent() {
     { name: "Riwayat Pembayaran", id: "PAYMENT_HISTORY", icon: Receipt, featureKey: "PAYMENT_HISTORY" },
     { name: "Data Konsumen", id: "CUSTOMERS", icon: Users, featureKey: "CUSTOMERS" },
     { name: "Laporan Jatuh Tempo", id: "REPORTS", icon: PieChart, featureKey: "REPORTS" },
+    ...(isSuperuser
+      ? [{ name: "Log Aktivitas", id: "ACTIVITY_LOG" as ViewState, icon: Activity }]
+      : []),
     { name: "Pengaturan", id: "SETTINGS", icon: SettingsIcon },
   ];
 
@@ -251,7 +267,11 @@ function AppContent() {
               type="button"
               onClick={logout}
               className={cn("p-2 rounded-xl transition-all shrink-0 text-rose-500", activeTheme.toggleBtnHover)}
-              title="Keluar / Kunci Sesi"
+              title={
+                currentUser
+                  ? `Keluar / Kunci Sesi (${currentUser.username})`
+                  : "Keluar / Kunci Sesi"
+              }
               aria-label="Keluar Sesi"
             >
               <LogOut size={18} />
@@ -301,7 +321,7 @@ function AppContent() {
             <nav className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto py-0.5">
               {navigation.map((item) => {
                 const isActive = view === item.id;
-                const locked = item.featureKey ? isFeatureLocked(item.featureKey) : false;
+                const locked = item.featureKey ? isBlocked(item.featureKey) : false;
                 return (
                   <button
                     key={item.id}
@@ -353,7 +373,11 @@ function AppContent() {
                   activeTheme.toggleBtnHover,
                   activeTheme.sidebarBorder
                 )}
-                title="Keluar / Kunci Sesi Login"
+                title={
+                  currentUser
+                    ? `Masuk sebagai ${currentUser.username} — Keluar / Kunci Sesi`
+                    : "Keluar / Kunci Sesi Login"
+                }
               >
                 <LogOut size={14} />
                 <span>Keluar</span>
@@ -464,7 +488,7 @@ function AppContent() {
             {navigation.map((item) => {
               const isActive = view === item.id;
               const isMinimizedDesktop = settings.isMinimized && !isSidebarOpen;
-              const locked = item.featureKey ? isFeatureLocked(item.featureKey) : false;
+              const locked = item.featureKey ? isBlocked(item.featureKey) : false;
 
               return (
                 <button
@@ -630,7 +654,11 @@ function AppContent() {
                     activeTheme.toggleBtnHover,
                     activeTheme.sidebarBorder
                   )}
-                  title="Keluar / Kunci Sesi Login"
+                  title={
+                    currentUser
+                      ? `Masuk sebagai ${currentUser.username} — Keluar / Kunci Sesi`
+                      : "Keluar / Kunci Sesi Login"
+                  }
                 >
                   <LogOut size={14} />
                   <span>Keluar</span>
@@ -647,16 +675,22 @@ function AppContent() {
 
           <PageTransitionStage view={view}>
             {view === "DASHBOARD" && (
-              isFeatureLocked("DASHBOARD") ? (
-                <FeatureLockedView featureName="Dashboard Ringkasan" />
+              isBlocked("DASHBOARD") ? (
+                <FeatureLockedView
+                  featureName="Dashboard Ringkasan"
+                  reason={getBlockReason("DASHBOARD") || "license"}
+                />
               ) : (
                 <Dashboard invoices={store.invoices} />
               )
             )}
 
             {view === "INVOICE_HISTORY" && (
-              isFeatureLocked("INVOICE_HISTORY") ? (
-                <FeatureLockedView featureName="Riwayat Faktur" />
+              isBlocked("INVOICE_HISTORY") ? (
+                <FeatureLockedView
+                  featureName="Riwayat Faktur"
+                  reason={getBlockReason("INVOICE_HISTORY") || "license"}
+                />
               ) : (
                 <InvoiceHistory
                   invoices={store.invoices}
@@ -669,8 +703,11 @@ function AppContent() {
             )}
 
             {view === "BULK_INPUT_INVOICE" && (
-              isFeatureLocked("BULK_INPUT_INVOICE") ? (
-                <FeatureLockedView featureName="Input Faktur Baru" />
+              isBlocked("BULK_INPUT_INVOICE") ? (
+                <FeatureLockedView
+                  featureName="Input Faktur Baru"
+                  reason={getBlockReason("BULK_INPUT_INVOICE") || "license"}
+                />
               ) : (
                 <BulkInputFaktur
                   customers={store.customers}
@@ -685,8 +722,11 @@ function AppContent() {
             )}
 
             {view === "CUSTOMERS" && (
-              isFeatureLocked("CUSTOMERS") ? (
-                <FeatureLockedView featureName="Data Konsumen" />
+              isBlocked("CUSTOMERS") ? (
+                <FeatureLockedView
+                  featureName="Data Konsumen"
+                  reason={getBlockReason("CUSTOMERS") || "license"}
+                />
               ) : (
                 <Customers
                   customers={store.customers}
@@ -701,8 +741,11 @@ function AppContent() {
             )}
 
             {view === "PAYMENT_HISTORY" && (
-              isFeatureLocked("PAYMENT_HISTORY") ? (
-                <FeatureLockedView featureName="Riwayat Pembayaran" />
+              isBlocked("PAYMENT_HISTORY") ? (
+                <FeatureLockedView
+                  featureName="Riwayat Pembayaran"
+                  reason={getBlockReason("PAYMENT_HISTORY") || "license"}
+                />
               ) : (
                 <PaymentHistory
                   invoices={store.invoices}
@@ -713,8 +756,11 @@ function AppContent() {
             )}
 
             {view === "REPORTS" && (
-              isFeatureLocked("REPORTS") ? (
-                <FeatureLockedView featureName="Laporan Jatuh Tempo" />
+              isBlocked("REPORTS") ? (
+                <FeatureLockedView
+                  featureName="Laporan Jatuh Tempo"
+                  reason={getBlockReason("REPORTS") || "license"}
+                />
               ) : (
                 <Reports
                   invoices={store.invoices}
@@ -726,6 +772,8 @@ function AppContent() {
               )
             )}
 
+            {view === "ACTIVITY_LOG" && <ActivityLogView />}
+
             {view === "SETTINGS" && (
               <Settings
                 companyProfile={store.companyProfile}
@@ -735,6 +783,7 @@ function AppContent() {
                 getBackupData={store.getBackupData}
                 resetData={store.resetData}
                 resetDueDates={store.resetDueDates}
+                onOpenActivityLog={() => setView("ACTIVITY_LOG")}
               />
             )}
           </PageTransitionStage>
@@ -833,7 +882,8 @@ function AppContent() {
         </>
       )}
 
-      {/* Licensing & Hidden Developer Gate Modals */}
+      {/* Licensing, Permission & Hidden Developer Gate Modals */}
+      <PermissionDeniedModal />
       <UserLicenseModal />
       <DeveloperPinModal />
       <DeveloperModeModal />
@@ -844,19 +894,21 @@ function AppContent() {
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
-      <LicenseProvider>
-        <AuthProvider>
-          <NavbarProvider>
-            <ClockProvider>
-              <NotificationProvider>
-                <ErrorBoundary>
-                  <AppContent />
-                </ErrorBoundary>
-              </NotificationProvider>
-            </ClockProvider>
-          </NavbarProvider>
-        </AuthProvider>
-      </LicenseProvider>
+      <DatabaseProviderComponent>
+        <LicenseProvider>
+          <AuthProvider>
+            <NavbarProvider>
+              <ClockProvider>
+                <NotificationProvider>
+                  <ErrorBoundary>
+                    <AppContent />
+                  </ErrorBoundary>
+                </NotificationProvider>
+              </ClockProvider>
+            </NavbarProvider>
+          </AuthProvider>
+        </LicenseProvider>
+      </DatabaseProviderComponent>
     </MotionConfig>
   );
 }

@@ -78,10 +78,39 @@ export function AppLockScreen({ companyName, companyIcon }: AppLockScreenProps) 
 
 interface FeatureLockedViewProps {
   featureName: string;
+  reason?: "license" | "permission";
 }
 
-export function FeatureLockedView({ featureName }: FeatureLockedViewProps) {
+export function FeatureLockedView({
+  featureName,
+  reason = "license",
+}: FeatureLockedViewProps) {
   const { config } = useLicense();
+
+  if (reason === "permission") {
+    return (
+      <div className="w-full max-w-3xl mx-auto rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        <div className="bg-gradient-to-r from-slate-800 to-slate-900 px-5 py-4 text-white flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+            <ShieldAlert size={20} />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
+              Akses "{featureName}" Dibatasi untuk Akun Anda
+            </h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Izin akun Anda saat ini tidak mencakup modul atau fitur ini.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-5 sm:p-6 text-xs sm:text-sm text-slate-600 leading-relaxed">
+          Hubungi pemilik atau akun <span className="font-bold text-slate-900">Superuser</span> apabila Anda membutuhkan hak akses untuk membuka fitur{" "}
+          <span className="font-semibold text-slate-900">{featureName}</span>.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full max-w-4xl mx-auto rounded-2xl border border-amber-200 bg-white shadow-sm overflow-hidden">

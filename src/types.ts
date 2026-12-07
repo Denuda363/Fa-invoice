@@ -47,7 +47,8 @@ export type ViewState =
   | "REPORTS"
   | "CUSTOMERS"
   | "SETTINGS"
-  | "PAYMENT_HISTORY";
+  | "PAYMENT_HISTORY"
+  | "ACTIVITY_LOG";
 
 export type NavbarThemeId =
   | "modern-light"
@@ -295,11 +296,143 @@ export interface ActivationOrder {
   processedAt: string | null;
 }
 
+export type AppAccountRole = "superuser" | "user";
+
+export interface AppLoginAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  roleLabel: string;
+  role: AppAccountRole;
+  permissions: AppFeatureKey[];
+  passwordHash: string;
+  passwordSalt: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthenticatedAppUser {
+  id: string;
+  username: string;
+  displayName: string;
+  roleLabel: string;
+  role: AppAccountRole;
+  permissions: AppFeatureKey[];
+}
+
 export interface AppAuthConfig {
   enabled: boolean;
   username: string;
   passwordHash: string | null;
   passwordSalt: string | null;
+  accounts: AppLoginAccount[];
   updatedAt: string;
+}
+
+export type ActivityLogCategory =
+  | "AUTH"
+  | "INVOICE"
+  | "PAYMENT"
+  | "CUSTOMER"
+  | "ACCOUNT"
+  | "SETTINGS"
+  | "DATA"
+  | "REPORT";
+
+export interface ActivityLogEntry {
+  id: string;
+  category: ActivityLogCategory;
+  action: string;
+  title: string;
+  description: string;
+  actorUsername: string;
+  actorDisplayName: string;
+  actorRole: AppAccountRole | "guest";
+  targetId: string;
+  createdAt: string;
+}
+
+export type DatabaseProvider = "firebase" | "supabase";
+
+export interface DatabaseEngineConfig {
+  activeProvider: DatabaseProvider;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DatasetCounts {
+  invoices: number;
+  customers: number;
+  authAccounts: number;
+  activationCodes: number;
+  activationOrders: number;
+  activityLogs: number;
+}
+
+export interface SupabaseTableCheck {
+  name: string;
+  label: string;
+  exists: boolean;
+  rowCount: number | null;
+  error?: string;
+}
+
+export interface FirebaseResourceCheck {
+  path: string;
+  name: string;
+  kind: "document" | "collection";
+  label: string;
+  exists: boolean;
+  count: number | null;
+  error?: string;
+}
+
+export interface DatabaseStatusSummary {
+  activeProvider: DatabaseProvider;
+  updatedAt: string;
+  updatedBy: string;
+  checkedAt: string;
+  firebaseConnected: boolean;
+  firebaseError?: string;
+  firebaseReady: boolean;
+  firebaseChecks: FirebaseResourceCheck[];
+  supabaseConfigured: boolean;
+  supabaseConnected: boolean;
+  supabaseError?: string;
+  pgDirectConfigured: boolean;
+  supabaseProjectHost: string;
+  schemaReady: boolean;
+  missingTables: string[];
+  tableChecks: SupabaseTableCheck[];
+  firebaseCounts: DatasetCounts | null;
+  supabaseCounts: DatasetCounts | null;
+}
+
+export type MigrationDirection = "firebase-to-supabase" | "supabase-to-firebase";
+export type MigrationMode = "replace" | "merge";
+
+export interface MigrationScopes {
+  appData: boolean;
+  appAuth: boolean;
+  licensing: boolean;
+  activityLogs: boolean;
+}
+
+export interface MigrationResult {
+  ok: boolean;
+  direction: MigrationDirection;
+  mode: MigrationMode;
+  migrated: {
+    invoices: number;
+    customers: number;
+    authAccounts: number;
+    activationCodes: number;
+    activationOrders: number;
+    activityLogs: number;
+    developerLicenseSynced: boolean;
+  };
+  warnings: string[];
+  completedAt: string;
 }
 

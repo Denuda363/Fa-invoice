@@ -32,6 +32,7 @@ import {
   getStepIllustrationDataUrl,
   getStepIllustrationMeta,
 } from "../utils/guideIllustrations";
+import { formatFileSize, logActivity } from "../utils/activityLogger";
 
 interface GuideSection {
   id: string;
@@ -450,6 +451,13 @@ export function UserGuide({ companyProfile }: { companyProfile?: CompanyProfile 
   };
 
   const handlePrintA4Book = () => {
+    void logActivity({
+      category: "REPORT",
+      action: "PRINT_GUIDE_BOOK",
+      title: "Cetak buku panduan A4",
+      targetId: companyName,
+      description: `Membuka dialog cetak buku panduan A4 untuk ${companyName} (${GUIDE_DATA.length} bab)`,
+    });
     window.print();
   };
 
@@ -457,7 +465,21 @@ export function UserGuide({ companyProfile }: { companyProfile?: CompanyProfile 
     if (isGeneratingPdf) return;
     setIsGeneratingPdf(true);
     try {
-      await exportGuideBookA4Pdf(GUIDE_DATA, companyProfile);
+      const res = await exportGuideBookA4Pdf(GUIDE_DATA, companyProfile);
+      void logActivity({
+        category: "REPORT",
+        action: "EXPORT_GUIDE_PDF",
+        title: "Download buku panduan PDF A4",
+        targetId: res.filename,
+        description: `File ${res.filename} (${formatFileSize(res.sizeBytes)}), ${res.totalPdfPages} halaman total (${res.totalContentPages} halaman isi, ${GUIDE_DATA.length} bab), perusahaan: ${companyName}`,
+      });
+    } catch (err: any) {
+      void logActivity({
+        category: "REPORT",
+        action: "EXPORT_GUIDE_PDF_ERROR",
+        title: "Gagal membuat file PDF buku panduan A4",
+        description: err?.message || "Terjadi kesalahan saat menyusun dokumen PDF buku panduan",
+      });
     } finally {
       setIsGeneratingPdf(false);
     }

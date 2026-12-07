@@ -318,7 +318,7 @@
     },
     "AppAuthConfig": {
       "title": "AppAuthConfig",
-      "description": "Application login gate configuration with salted PBKDF2-SHA256 password hash (disabled by default).",
+      "description": "Application login gate configuration with multi-account roles (superuser/user), granular per-account permissions, and salted PBKDF2-SHA256 password hashes (disabled by default).",
       "type": "object",
       "properties": {
         "enabled": {
@@ -328,17 +328,21 @@
         "username": {
           "type": "string",
           "maxLength": 80,
-          "description": "Configured login username"
+          "description": "Primary login username (legacy/compatibility mirror)"
         },
         "passwordHash": {
           "type": "string",
           "maxLength": 128,
-          "description": "PBKDF2-SHA256 hash of the application login password"
+          "description": "PBKDF2-SHA256 hash of the primary login password"
         },
         "passwordSalt": {
           "type": "string",
           "maxLength": 64,
           "description": "Random per-credential salt for PBKDF2 password hashing"
+        },
+        "accounts": {
+          "type": "array",
+          "description": "List of configured application login accounts with role, permission allowlist, and hashed credentials"
         },
         "updatedAt": {
           "type": "string",
@@ -353,6 +357,99 @@
         "passwordSalt",
         "updatedAt"
       ]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable audit trail of application actions, logins, account/permission changes, and data mutations (superuser-only view).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "maxLength": 64,
+          "description": "Unique log entry ID"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["AUTH", "INVOICE", "PAYMENT", "CUSTOMER", "ACCOUNT", "SETTINGS", "DATA", "REPORT"],
+          "description": "Activity category"
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Action identifier code"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Short summary title of the event"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1500,
+          "description": "Detailed description of the event"
+        },
+        "actorUsername": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Username of the account performing the action"
+        },
+        "actorDisplayName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Display name of the actor"
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["superuser", "user", "guest"],
+          "description": "Role of the actor when the event occurred"
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional target entity identifier"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of when the activity happened"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "action",
+        "title",
+        "description",
+        "actorUsername",
+        "actorDisplayName",
+        "actorRole",
+        "targetId",
+        "createdAt"
+      ]
+    },
+    "DatabaseEngineConfig": {
+      "title": "DatabaseEngineConfig",
+      "description": "Active database provider selection ('firebase' or 'supabase') managed exclusively by Superuser.",
+      "type": "object",
+      "properties": {
+        "activeProvider": {
+          "type": "string",
+          "enum": ["firebase", "supabase"],
+          "description": "Currently active persistence database engine"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of last database switch"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Username or role label of the actor who switched database"
+        }
+      },
+      "required": ["activeProvider", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -366,7 +463,11 @@
     },
     "/appConfig/appAuth": {
       "schema": "AppAuthConfig",
-      "description": "Application login gate settings (enabled flag, username, salted password hash)"
+      "description": "Application login gate settings (enabled flag, accounts with roles & permissions, salted password hashes)"
+    },
+    "/appConfig/databaseEngine": {
+      "schema": "DatabaseEngineConfig",
+      "description": "Active database provider pointer ('firebase' or 'supabase')"
     },
     "/activationCodes/{codeId}": {
       "schema": "ActivationCode",
@@ -375,6 +476,10 @@
     "/activationOrders/{orderId}": {
       "schema": "ActivationOrder",
       "description": "User purchase orders for developer-configured activation packages"
+    },
+    "/activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Application activity audit log accessible exclusively to superuser accounts"
     }
   }
 }

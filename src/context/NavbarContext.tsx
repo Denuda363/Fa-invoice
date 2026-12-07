@@ -6,6 +6,7 @@ import {
   NavbarButtonShape,
   PageTransitionStyleId,
 } from "../types";
+import { logActivity } from "../utils/activityLogger";
 
 export interface NavbarThemeConfig {
   id: NavbarThemeId;
@@ -383,31 +384,80 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
   }, [settings]);
 
   const setTheme = (theme: NavbarThemeId) => {
+    if (settings.theme === theme) return;
     setSettings((prev) => ({ ...prev, theme }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: `Tema Navigasi Diubah ke "${NAVBAR_THEMES[theme]?.name || theme}"`,
+      description: `Pengaturan tema navigasi diubah dari ${settings.theme} menjadi ${theme}.`,
+    });
   };
 
   const setLayout = (layout: NavbarLayoutMode) => {
+    if (settings.layout === layout) return;
     setSettings((prev) => ({ ...prev, layout }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: `Tata Letak Navigasi Diubah (${layout})`,
+      description: `Mode tata letak menu navigasi diubah menjadi ${layout}.`,
+    });
   };
 
   const setIsMinimized = (isMinimized: boolean) => {
+    if (settings.isMinimized === isMinimized) return;
     setSettings((prev) => ({ ...prev, isMinimized }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: isMinimized ? "Sidebar Navigasi Diperkecil" : "Sidebar Navigasi Diperlebar",
+      description: `Ukuran sidebar navigasi diubah ke mode ${isMinimized ? "ringkas" : "penuh"}.`,
+    });
   };
 
   const toggleMinimized = () => {
-    setSettings((prev) => ({ ...prev, isMinimized: !prev.isMinimized }));
+    const nextMin = !settings.isMinimized;
+    setSettings((prev) => ({ ...prev, isMinimized: nextMin }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: nextMin ? "Sidebar Navigasi Diperkecil" : "Sidebar Navigasi Diperlebar",
+      description: `Ukuran sidebar navigasi diubah ke mode ${nextMin ? "ringkas" : "penuh"}.`,
+    });
   };
 
   const setButtonShape = (buttonShape: NavbarButtonShape) => {
+    if (settings.buttonShape === buttonShape) return;
     setSettings((prev) => ({ ...prev, buttonShape }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: `Bentuk Tombol Navigasi Diubah (${buttonShape})`,
+      description: `Bentuk sudut tombol navigasi diubah menjadi ${buttonShape}.`,
+    });
   };
 
   const setPageTransition = (pageTransition: PageTransitionStyleId) => {
+    if (settings.pageTransition === pageTransition) return;
     setSettings((prev) => ({ ...prev, pageTransition }));
+    const meta = PAGE_TRANSITION_STYLES.find((s) => s.id === pageTransition);
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_UPDATED",
+      title: `Animasi Transisi Halaman Diubah (${meta?.name || pageTransition})`,
+      description: `Gaya transisi halaman diubah dari ${settings.pageTransition} menjadi ${pageTransition}.`,
+    });
   };
 
   const resetNavbarSettings = () => {
     setSettings(DEFAULT_SETTINGS);
+    void logActivity({
+      category: "SETTINGS",
+      action: "NAVBAR_SETTINGS_RESET",
+      title: "Pengaturan Tampilan & Navigasi Direset",
+      description: "Mengembalikan pengaturan tema, tata letak, dan animasi transisi ke bawaan pabrik.",
+    });
   };
 
   const activeTheme = NAVBAR_THEMES[settings.theme] || NAVBAR_THEMES["modern-light"];

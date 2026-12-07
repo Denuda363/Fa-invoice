@@ -16,6 +16,7 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
+import { formatFileSize, logActivity } from "../utils/activityLogger";
 
 interface CompanyProfilePanelProps {
   profile: CompanyProfile;
@@ -119,11 +120,29 @@ export function CompanyProfilePanel({
     setUploadError(null);
     try {
       const dataUrl = await compressImageFile(file);
+      const outputApproxBytes = Math.round((dataUrl.length * 3) / 4);
+      const outputMimeMatch = dataUrl.match(/^data:([^;]+);/);
+      const outputFormat = outputMimeMatch ? outputMimeMatch[1] : "image";
       setFormData((prev) => ({ ...prev, iconUrl: dataUrl }));
       setIsDirty(true);
       setSavedNotice(false);
+      void logActivity({
+        category: "SETTINGS",
+        action: "UPLOAD_COMPANY_LOGO",
+        title: "Upload icon/logo perusahaan",
+        targetId: file.name,
+        description: `File ${file.name} (${file.type || "image"}, ukuran asli ${formatFileSize(file.size)}) dikompresi menjadi ${outputFormat} (${formatFileSize(outputApproxBytes)})`,
+      });
     } catch (err: any) {
-      setUploadError(err?.message || "Gagal mengunggah icon perusahaan.");
+      const errMsg = err?.message || "Gagal mengunggah icon perusahaan.";
+      setUploadError(errMsg);
+      void logActivity({
+        category: "SETTINGS",
+        action: "UPLOAD_COMPANY_LOGO_ERROR",
+        title: "Gagal upload icon/logo perusahaan",
+        targetId: file.name,
+        description: `File ${file.name} (${file.type || "unknown"}, ${formatFileSize(file.size)}): ${errMsg}`,
+      });
     }
   };
 
@@ -143,10 +162,19 @@ export function CompanyProfilePanel({
   };
 
   const handleRemoveIcon = () => {
+    const hadLogo = Boolean(formData.iconUrl);
     setFormData((prev) => ({ ...prev, iconUrl: "" }));
     setUploadError(null);
     setIsDirty(true);
     setSavedNotice(false);
+    if (hadLogo) {
+      void logActivity({
+        category: "SETTINGS",
+        action: "COMPANY_LOGO_REMOVED",
+        title: "Hapus icon/logo perusahaan",
+        description: `Logo perusahaan untuk ${formData.name || "AF Faktur"} dihapus dari pratinjau profil`,
+      });
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {

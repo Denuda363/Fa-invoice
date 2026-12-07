@@ -10,7 +10,8 @@ const VIEW_ORDER: Record<ViewState, number> = {
   PAYMENT_HISTORY: 3,
   CUSTOMERS: 4,
   REPORTS: 5,
-  SETTINGS: 6,
+  ACTIVITY_LOG: 6,
+  SETTINGS: 7,
 };
 
 const EASE_EXECUTIVE: [number, number, number, number] = [0.22, 1, 0.36, 1];

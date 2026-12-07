@@ -25,8 +25,13 @@ import * as XLSX from "xlsx-js-style";
 import { CustomerAnalytics } from "./CustomerAnalytics";
 import { formatCurrency } from "../utils";
 import { Pagination } from "./Pagination";
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
 import { FeatureLockedView } from "./AppLockScreen";
+import {
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 
 interface CustomersProps {
   customers: Customer[];
@@ -39,12 +44,12 @@ interface CustomersProps {
 }
 
 export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate, onDelete, onSyncFromInvoices }: CustomersProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const addLocked = isFeatureLocked("CUSTOMER_ADD");
-  const editLocked = isFeatureLocked("CUSTOMER_EDIT");
-  const deleteLocked = isFeatureLocked("CUSTOMER_DELETE");
-  const importSyncLocked = isFeatureLocked("CUSTOMER_IMPORT_SYNC");
-  const analyticsLocked = isFeatureLocked("CUSTOMER_ANALYTICS");
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
+  const addLocked = isBlocked("CUSTOMER_ADD");
+  const editLocked = isBlocked("CUSTOMER_EDIT");
+  const deleteLocked = isBlocked("CUSTOMER_DELETE");
+  const importSyncLocked = isBlocked("CUSTOMER_IMPORT_SYNC");
+  const analyticsLocked = isBlocked("CUSTOMER_ANALYTICS");
 
   const [activeTab, setActiveTab] = useState<"TABLE" | "ANALYTICS">("TABLE");
   const [analyticsCustomerId, setAnalyticsCustomerId] = useState<string>("ALL");
@@ -91,9 +96,7 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
 
   const openCustomerAnalytics = (customerId: string) => {
     if (analyticsLocked) {
-      openLicenseModal(
-        "Fitur Grafik & Tren Analitik Konsumen (MoM) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("CUSTOMER_ANALYTICS", "Grafik & Tren Analitik Konsumen (MoM)");
       return;
     }
     setAnalyticsCustomerId(customerId);
@@ -210,15 +213,11 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
 
   const openModal = (customer?: Customer) => {
     if (customer && editLocked) {
-      openLicenseModal(
-        "Fitur Edit Konsumen & Pisah Sheet Excel sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("CUSTOMER_EDIT", "Edit Konsumen & Pisah Sheet Excel");
       return;
     }
     if (!customer && addLocked) {
-      openLicenseModal(
-        "Fitur Tambah Konsumen Baru sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("CUSTOMER_ADD", "Tambah Konsumen Baru");
       return;
     }
     if (customer) {
@@ -238,9 +237,7 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
 
   const handleDeleteCustomer = (customer: Customer) => {
     if (deleteLocked) {
-      openLicenseModal(
-        "Fitur Hapus Data Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("CUSTOMER_DELETE", "Hapus Data Konsumen");
       return;
     }
     setPendingDeleteCustomer(customer);
@@ -265,8 +262,9 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
 
   const downloadTemplate = () => {
     if (importSyncLocked) {
-      openLicenseModal(
-        "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "CUSTOMER_IMPORT_SYNC",
+        "Impor Excel, Template & Sync Faktur Konsumen"
       );
       return;
     }
@@ -278,13 +276,25 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Konsumen");
-    XLSX.writeFile(wb, "Template_Import_Konsumen.xlsx");
+    const filename = "Template_Import_Konsumen.xlsx";
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, filename);
+
+    void logActivity({
+      category: "DATA",
+      action: "DOWNLOAD_CUSTOMER_TEMPLATE",
+      title: "Download Template Import Konsumen (.xlsx)",
+      description: `Mengunduh template Excel ${filename} (${formatFileSize(
+        byteSize
+      )}, sheet "Template_Konsumen", 2 baris contoh).`,
+      targetId: filename,
+    });
   };
 
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (importSyncLocked) {
-      openLicenseModal(
-        "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "CUSTOMER_IMPORT_SYNC",
+        "Impor Excel, Template & Sync Faktur Konsumen"
       );
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
@@ -296,7 +306,8 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
       try {
         const data = evt.target?.result;
         const wb = XLSX.read(data, { type: "binary" });
-        const ws = wb.Sheets[wb.SheetNames[0]];
+        const sheetName = wb.SheetNames[0] || "Sheet1";
+        const ws = wb.Sheets[sheetName];
         const jsonData = XLSX.utils.sheet_to_json<any>(ws, { header: 1 });
         
         // Skip header
@@ -338,12 +349,44 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
             newCustomers.forEach(c => onAdd(c.name, c.phone, c.address, c.exportSeparateSheet));
             showNotice("success", `Berhasil mengimpor ${newCustomers.length} konsumen baru.${skipped > 0 ? ` (${skipped} konsumen dilewati karena nama sudah ada)` : ""}`);
           }
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_IMPORT_CUSTOMERS_EXCEL",
+            title: `Upload Import Excel Konsumen (${newCustomers.length} Baru)`,
+            description: `Mengunggah file ${file.name} (${formatFileSize(
+              file.size
+            )}, sheet "${sheetName}"). Berhasil mengimpor ${
+              newCustomers.length
+            } konsumen baru${skipped > 0 ? `, ${skipped} duplikat dilewati` : ""}.`,
+            targetId: file.name,
+          });
         } else {
-          showNotice("error", skipped > 0 ? `Semua konsumen dalam file sudah ada di sistem (${skipped} dilewati).` : "Tidak ada data konsumen valid ditemukan.");
+          const reason = skipped > 0
+            ? `Semua konsumen dalam file sudah ada di sistem (${skipped} dilewati).`
+            : "Tidak ada data konsumen valid ditemukan.";
+          showNotice("error", reason);
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_IMPORT_CUSTOMERS_ERROR",
+            title: `Upload Excel Konsumen Tidak Memuat Data (${file.name})`,
+            description: `File ${file.name} (${formatFileSize(
+              file.size
+            )}, sheet "${sheetName}"): ${reason}`,
+            targetId: file.name,
+          });
         }
       } catch (err) {
         console.error(err);
         showNotice("error", "Gagal membaca file Excel.");
+        void logActivity({
+          category: "DATA",
+          action: "UPLOAD_IMPORT_CUSTOMERS_ERROR",
+          title: `Upload Excel Konsumen Gagal Dibaca (${file.name})`,
+          description: `Gagal membaca file ${file.name} (${formatFileSize(
+            file.size
+          )}): ${err instanceof Error ? err.message : "Format file tidak valid"}.`,
+          targetId: file.name,
+        });
       }
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -427,7 +470,10 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
       {/* RENDER VIEW: ANALYTICS */}
       {activeTab === "ANALYTICS" ? (
         analyticsLocked ? (
-          <FeatureLockedView featureName="Grafik & Tren Analitik Konsumen (MoM)" />
+          <FeatureLockedView
+            featureName="Grafik & Tren Analitik Konsumen (MoM)"
+            reason={getBlockReason("CUSTOMER_ANALYTICS") || "license"}
+          />
         ) : (
           <CustomerAnalytics
             customers={customers}
@@ -549,8 +595,9 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                   <button
                     onClick={() => {
                       if (importSyncLocked) {
-                        openLicenseModal(
-                          "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                        requestFeatureAccess(
+                          "CUSTOMER_IMPORT_SYNC",
+                          "Impor Excel, Template & Sync Faktur Konsumen"
                         );
                         return;
                       }
@@ -570,8 +617,9 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
                   <button
                       onClick={() => {
                       if (importSyncLocked) {
-                        openLicenseModal(
-                          "Fitur Impor Excel, Template & Sync Faktur Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+                        requestFeatureAccess(
+                          "CUSTOMER_IMPORT_SYNC",
+                          "Impor Excel, Template & Sync Faktur Konsumen"
                         );
                         return;
                       }

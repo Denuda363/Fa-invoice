@@ -30,6 +30,7 @@ import {
   XCircle,
   ArrowUp,
   ArrowDown,
+  Crown,
 } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import { useLicense } from "../context/LicenseContext";
@@ -291,6 +292,53 @@ export function DeveloperModeModal() {
       notify("success", "Pengaturan penguncian fitur berhasil disimpan & disinkronkan.");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gagal menyimpan pengaturan kunci.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const isLoginTogglePremium =
+    config.lockMode === "all" ||
+    (config.lockMode === "partial" &&
+      config.lockedFeatures.includes("SETTINGS_LOGIN_TOGGLE"));
+
+  const handleToggleLoginPremium = async () => {
+    if (isSaving) return;
+    if (config.lockMode === "all") {
+      notify(
+        "error",
+        "Mode saat ini 'Kunci Menyeluruh'. Ubah ke 'Kunci Sebagian' atau 'Terbuka Normal' terlebih dahulu."
+      );
+      return;
+    }
+
+    const currentlyLocked =
+      config.lockMode === "partial" &&
+      config.lockedFeatures.includes("SETTINGS_LOGIN_TOGGLE");
+
+    const nextFeatures: AppFeatureKey[] = currentlyLocked
+      ? config.lockedFeatures.filter((k) => k !== "SETTINGS_LOGIN_TOGGLE")
+      : Array.from(new Set([...config.lockedFeatures, "SETTINGS_LOGIN_TOGGLE"]));
+
+    const nextMode: LockMode =
+      nextFeatures.length > 0 ? "partial" : "none";
+
+    setIsSaving(true);
+    try {
+      await saveLockSettings(nextMode, nextFeatures, lockMessage);
+      setLockMode(nextMode);
+      setLockedFeatures(nextFeatures);
+      notify(
+        "success",
+        currentlyLocked
+          ? "Fitur Aktif/Nonaktifkan Login Aplikasi kini dibuka gratis (tidak berbayar)."
+          : "Fitur Aktif/Nonaktifkan Login Aplikasi berhasil dijadikan Fitur Premium Berbayar."
+      );
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof Error ? err.message : "Gagal mengubah status premium fitur login."
+      );
     } finally {
       setIsSaving(false);
     }
@@ -815,6 +863,58 @@ export function DeveloperModeModal() {
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Dedicated 1-Click Paid Premium Toggle for App Login Feature */}
+                <div
+                  className={`rounded-xl border p-3.5 transition-colors ${
+                    isLoginTogglePremium
+                      ? "border-amber-500/50 bg-amber-500/12"
+                      : "border-slate-800 bg-slate-900/70"
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Crown
+                          size={14}
+                          className={
+                            isLoginTogglePremium ? "text-amber-400" : "text-slate-400"
+                          }
+                        />
+                        <span className="text-xs font-extrabold text-white">
+                          Monetisasi Fitur Login Aplikasi (Premium Berbayar)
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            isLoginTogglePremium
+                              ? "bg-amber-500/25 text-amber-200 border border-amber-400/40"
+                              : "bg-slate-800 text-slate-300 border border-slate-700"
+                          }`}
+                        >
+                          {isLoginTogglePremium ? "Premium Berbayar (Terkunci)" : "Gratis / Terbuka"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        Jadikan tombol aktifkan & nonaktifkan login aplikasi di Pengaturan sebagai fitur premium berbayar yang hanya terbuka setelah aktivasi paket.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={handleToggleLoginPremium}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                        isLoginTogglePremium
+                          ? "bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                          : "bg-amber-500 hover:bg-amber-400 text-slate-950"
+                      }`}
+                    >
+                      {isLoginTogglePremium
+                        ? "Buka Gratis Kembali"
+                        : "Jadikan Premium Berbayar"}
+                    </button>
+                  </div>
                 </div>
 
                 {lockMode === "partial" && (

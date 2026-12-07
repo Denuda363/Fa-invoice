@@ -36,8 +36,13 @@ import { id } from "date-fns/locale";
 import * as XLSX from "xlsx-js-style";
 import { CustomerSelect } from "./CustomerSelect";
 import { Pagination } from "./Pagination";
-import { useLicense } from "../context/LicenseContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
 import { FeatureLockedView } from "./AppLockScreen";
+import {
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 
 export interface CustomerInvoiceStat {
   customerName: string;
@@ -74,13 +79,13 @@ export function InvoiceHistory({
   onViewHistory,
   onEdit,
 }: InvoiceHistoryProps) {
-  const { isFeatureLocked, openLicenseModal } = useLicense();
-  const searchFilterLocked = isFeatureLocked("INVOICE_SEARCH_FILTER");
-  const editLocked = isFeatureLocked("INVOICE_EDIT");
-  const deleteLocked = isFeatureLocked("INVOICE_DELETE");
-  const viewHistoryLocked = isFeatureLocked("INVOICE_VIEW_PAYMENT_HISTORY");
-  const customerRekapLocked = isFeatureLocked("INVOICE_CUSTOMER_REKAP_TAB");
-  const exportExcelLocked = isFeatureLocked("EXPORT_EXCEL");
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
+  const searchFilterLocked = isBlocked("INVOICE_SEARCH_FILTER");
+  const editLocked = isBlocked("INVOICE_EDIT");
+  const deleteLocked = isBlocked("INVOICE_DELETE");
+  const viewHistoryLocked = isBlocked("INVOICE_VIEW_PAYMENT_HISTORY");
+  const customerRekapLocked = isBlocked("INVOICE_CUSTOMER_REKAP_TAB");
+  const exportExcelLocked = isBlocked("EXPORT_EXCEL");
 
   const [activeTab, setActiveTab] = useState<"INVOICES" | "CUSTOMERS">("INVOICES");
 
@@ -385,9 +390,7 @@ export function InvoiceHistory({
   // Edit actions
   const handleEditClick = (inv: Invoice) => {
     if (editLocked) {
-      openLicenseModal(
-        "Fitur Edit Data Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("INVOICE_EDIT", "Edit Data Faktur");
       return;
     }
     setEditingId(inv.id);
@@ -400,9 +403,7 @@ export function InvoiceHistory({
 
   const handleSaveEdit = (id: string) => {
     if (editLocked) {
-      openLicenseModal(
-        "Fitur Edit Data Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("INVOICE_EDIT", "Edit Data Faktur");
       return;
     }
     const cleanNumber = editInvoiceNumber.trim();
@@ -472,9 +473,7 @@ export function InvoiceHistory({
 
   const handleDelete = (id: string) => {
     if (deleteLocked) {
-      openLicenseModal(
-        "Fitur Hapus Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("INVOICE_DELETE", "Hapus Data Faktur");
       return;
     }
     const inv = invoices.find((i) => i.id === id);
@@ -492,8 +491,9 @@ export function InvoiceHistory({
 
   const handleViewHistoryClick = (inv: Invoice) => {
     if (viewHistoryLocked) {
-      openLicenseModal(
-        "Fitur Detail Riwayat Pembayaran per Faktur sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "INVOICE_VIEW_PAYMENT_HISTORY",
+        "Detail Riwayat Pembayaran per Faktur"
       );
       return;
     }
@@ -503,8 +503,9 @@ export function InvoiceHistory({
   // Switch to Invoice List filtered by customer
   const handleFilterByCustomer = (customerName: string) => {
     if (searchFilterLocked) {
-      openLicenseModal(
-        "Fitur Cari & Filter Faktur per Konsumen sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
+      requestFeatureAccess(
+        "INVOICE_SEARCH_FILTER",
+        "Cari & Filter Faktur per Konsumen"
       );
       return;
     }
@@ -517,9 +518,7 @@ export function InvoiceHistory({
   // Export Excel with 2 detailed sheets
   const exportExcel = () => {
     if (exportExcelLocked) {
-      openLicenseModal(
-        "Fitur Ekspor Laporan ke Excel (.xlsx) sedang dikunci oleh Developer. Masukkan kode aktivasi untuk membukanya."
-      );
+      requestFeatureAccess("EXPORT_EXCEL", "Ekspor Laporan ke Excel (.xlsx)");
       return;
     }
     const wb = XLSX.utils.book_new();
@@ -788,7 +787,24 @@ export function InvoiceHistory({
     XLSX.utils.book_append_sheet(wb, wsCust, "Total Tagihan per Konsumen");
 
     const dateName = safeFormatDate(new Date(), "dd-MMM-yyyy", undefined, getTodayLocalISO());
-    XLSX.writeFile(wb, `Riwayat_dan_Total_Tagihan_Faktur_${dateName}.xlsx`);
+    const filename = `Riwayat_dan_Total_Tagihan_Faktur_${dateName}.xlsx`;
+    const byteSize = writeXlsxAndMeasure(XLSX.write, wb, filename);
+
+    void logActivity({
+      category: "DATA",
+      action: "EXPORT_INVOICE_HISTORY_EXCEL",
+      title: `Download Excel Riwayat Faktur (${filteredInvoices.length} Faktur)`,
+      description: `Mengunduh ${filename} (${formatFileSize(
+        byteSize
+      )}, format XLSX, 2 sheet: "Daftar Faktur" & "Total Tagihan per Konsumen"). Berisi ${
+        filteredInvoices.length
+      } faktur (${filteredCustomerList.length} konsumen), tagihan ${formatCurrency(
+        sumNominalFaktur
+      )}, dibayar ${formatCurrency(sumNominalDibayar)}, sisa ${formatCurrency(
+        sumSisaTagihan
+      )}. Filter: ${periodLabel}, status=${statusFilter}, konsumen=${selectedCustomer}.`,
+      targetId: filename,
+    });
   };
 
   return (
@@ -1027,16 +1043,25 @@ export function InvoiceHistory({
                     Cari, Filter Konsumen, Status & Tanggal Faktur Dikunci
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    Daftar faktur tetap tampil, namun bilah pencarian dan filter sementara dinonaktifkan oleh Developer.
+                    {getBlockReason("INVOICE_SEARCH_FILTER") === "permission"
+                      ? "Daftar faktur tetap tampil, namun bilah pencarian dan filter dibatasi oleh Superuser untuk akun Anda."
+                      : "Daftar faktur tetap tampil, namun bilah pencarian dan filter sementara dinonaktifkan oleh Developer."}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => openLicenseModal("Cari, Filter Konsumen, Status & Tanggal Faktur")}
+                onClick={() =>
+                  requestFeatureAccess(
+                    "INVOICE_SEARCH_FILTER",
+                    "Cari, Filter Konsumen, Status & Tanggal Faktur"
+                  )
+                }
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
               >
-                Buka / Aktivasi
+                {getBlockReason("INVOICE_SEARCH_FILTER") === "permission"
+                  ? "Lihat Info Izin"
+                  : "Buka / Aktivasi"}
               </button>
             </div>
           ) : (
@@ -1672,7 +1697,10 @@ export function InvoiceHistory({
       {/* ========================================================================= */}
       {activeTab === "CUSTOMERS" && (
         customerRekapLocked ? (
-          <FeatureLockedView featureName="Rekap Total Tagihan per Konsumen" />
+          <FeatureLockedView
+            featureName="Rekap Total Tagihan per Konsumen"
+            reason={getBlockReason("INVOICE_CUSTOMER_REKAP_TAB") || "license"}
+          />
         ) : (
         <div className="space-y-4">
           {/* Customer Date Range & Filter Toolbar */}
@@ -1687,16 +1715,25 @@ export function InvoiceHistory({
                     Cari, Urutkan & Filter Rentang Tanggal Dikunci
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer.
+                    {getBlockReason("INVOICE_SEARCH_FILTER") === "permission"
+                      ? "Bilah pencarian, pengurutan, dan filter tanggal dibatasi oleh Superuser untuk akun Anda."
+                      : "Bilah pencarian, pengurutan, dan filter tanggal sedang dinonaktifkan oleh Developer."}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => openLicenseModal("Cari, Filter Konsumen, Status & Tanggal Faktur")}
+                onClick={() =>
+                  requestFeatureAccess(
+                    "INVOICE_SEARCH_FILTER",
+                    "Cari, Filter Konsumen, Status & Tanggal Faktur"
+                  )
+                }
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-xs font-bold text-white transition-colors shrink-0 w-fit"
               >
-                Buka / Aktivasi
+                {getBlockReason("INVOICE_SEARCH_FILTER") === "permission"
+                  ? "Lihat Info Izin"
+                  : "Buka / Aktivasi"}
               </button>
             </div>
           ) : (

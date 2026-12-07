@@ -7,6 +7,7 @@ import {
   getStepIllustrationMeta,
   renderStepIllustrationPngDataUrl,
 } from "./guideIllustrations";
+import { downloadBlobAndMeasure } from "./activityLogger";
 
 export interface PrintableGuideStep {
   title: string;
@@ -277,10 +278,17 @@ function renderTocPages(
   return currentPageOffset + 1;
 }
 
+export interface GuidePdfExportResult {
+  filename: string;
+  sizeBytes: number;
+  totalPdfPages: number;
+  totalContentPages: number;
+}
+
 export async function exportGuideBookA4Pdf(
   sections: PrintableGuideSection[],
   companyProfile?: CompanyProfile
-) {
+): Promise<GuidePdfExportResult> {
   const doc = new jsPDF({
     orientation: "portrait",
     unit: "mm",
@@ -1324,7 +1332,15 @@ export async function exportGuideBookA4Pdf(
   const safeSlug = (companyProfile?.name || "AF_Faktur")
     .replace(/[^a-zA-Z0-9_-]+/g, "_")
     .replace(/^_+|_+$/g, "");
-  doc.save(`Buku_Panduan_${safeSlug || "AF_Faktur"}.pdf`);
+  const filename = `Buku_Panduan_${safeSlug || "AF_Faktur"}.pdf`;
+  const pdfBlob = doc.output("blob");
+  const sizeBytes = downloadBlobAndMeasure(pdfBlob, filename);
+  return {
+    filename,
+    sizeBytes,
+    totalPdfPages,
+    totalContentPages,
+  };
 }
 
 function drawInitialsEmblem(

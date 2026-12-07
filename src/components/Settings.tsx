@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   Lock,
   KeyRound,
+  Server,
 } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
 import { AppFeatureKey, CompanyProfile } from "../types";
@@ -27,14 +28,30 @@ import { NavbarSettingsPanel } from "./NavbarSettingsPanel";
 import { ClockSettingsPanel } from "./ClockSettingsPanel";
 import { CompanyProfilePanel } from "./CompanyProfilePanel";
 import { LoginSettingsPanel } from "./LoginSettingsPanel";
+import { DatabaseSettingsPanel } from "./DatabaseSettingsPanel";
 import { AboutApp } from "./AboutApp";
 import { FeatureLockedView } from "./AppLockScreen";
 import { useNavbar } from "../context/NavbarContext";
 import { useClock } from "../context/ClockContext";
-import { useLicense } from "../context/LicenseContext";
+import { useAuth } from "../context/AuthContext";
+import { useFeatureAccess } from "../hooks/useFeatureAccess";
+import {
+  downloadBlobAndMeasure,
+  formatFileSize,
+  logActivity,
+  writeXlsxAndMeasure,
+} from "../utils/activityLogger";
 import { getTodayLocalISO, normalizeExcelDateToISO } from "../utils";
 
-type SettingsTabId = "profil" | "navbar" | "jam" | "login" | "data" | "panduan" | "tentang";
+type SettingsTabId =
+  | "profil"
+  | "navbar"
+  | "jam"
+  | "login"
+  | "database"
+  | "data"
+  | "panduan"
+  | "tentang";
 
 interface SettingsProps {
   companyProfile: CompanyProfile;
@@ -44,6 +61,7 @@ interface SettingsProps {
   getBackupData: () => string;
   resetData: () => void;
   resetDueDates: () => void;
+  onOpenActivityLog?: () => void;
 }
 
 interface PendingConfirm {
@@ -52,6 +70,7 @@ interface PendingConfirm {
   confirmLabel: string;
   variant: "danger" | "warning" | "primary";
   onConfirm: () => void;
+  onCancel?: () => void;
 }
 
 export function Settings({
@@ -62,10 +81,12 @@ export function Settings({
   getBackupData,
   resetData,
   resetDueDates,
+  onOpenActivityLog,
 }: SettingsProps) {
   const { activeTheme } = useNavbar();
   const { activeClockMeta } = useClock();
-  const { isFeatureLocked, openLicenseModal } = useLicense();
+  const { isSuperuser, isLoginRequired } = useAuth();
+  const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("profil");
   const [feedback, setFeedback] = useState<{
@@ -99,9 +120,19 @@ export function Settings({
       label: "Login",
       icon: KeyRound,
       hasSubLocks:
-        isFeatureLocked("SETTINGS_LOGIN_TOGGLE") ||
-        isFeatureLocked("SETTINGS_LOGIN_USERNAME"),
+        isSuperuser || !isLoginRequired
+          ? isBlocked("SETTINGS_LOGIN_TOGGLE") || isBlocked("SETTINGS_LOGIN_USERNAME")
+          : false,
     },
+    ...(isSuperuser || !isLoginRequired
+      ? [
+          {
+            id: "database" as SettingsTabId,
+            label: "Database",
+            icon: Server,
+          },
+        ]
+      : []),
     { id: "data", label: "Backup & Data", icon: Database, featureKey: "SETTINGS_DATA" },
     { id: "panduan", label: "Panduan", icon: BookOpen, featureKey: "SETTINGS_GUIDE" },
     { id: "tentang", label: "Tentang", icon: Info },
@@ -109,19 +140,38 @@ export function Settings({
 
   const handleBackup = () => {
     const data = getBackupData();
+    let invCount = 0;
+    let custCount = 0;
+    let payCount = 0;
+    try {
+      const parsed = JSON.parse(data);
+      invCount = Array.isArray(parsed?.invoices) ? parsed.invoices.length : 0;
+      custCount = Array.isArray(parsed?.customers) ? parsed.customers.length : 0;
+      payCount = Array.isArray(parsed?.invoices)
+        ? parsed.invoices.reduce(
+            (sum: number, inv: any) =>
+              sum + (Array.isArray(inv?.payments) ? inv.payments.length : 0),
+            0
+          )
+        : 0;
+    } catch {
+      // ignore stats parse fallback
+    }
     const blob = new Blob([data], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `backup_faktur_app_${getTodayLocalISO()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const filename = `backup_faktur_app_${getTodayLocalISO()}.json`;
+    const byteSize = downloadBlobAndMeasure(blob, filename);
+    void logActivity({
+      category: "DATA",
+      action: "BACKUP_JSON",
+      title: "Download backup data JSON",
+      targetId: filename,
+      description: `File ${filename} (${formatFileSize(byteSize)}), ${invCount} faktur, ${custCount} konsumen, ${payCount} pembayaran`,
+    });
     showFeedback("success", "File backup JSON berhasil diunduh.");
   };
 
   const handleBackupExcel = () => {
+    const filename = `backup_faktur_app_${getTodayLocalISO()}.xlsx`;
     try {
       const dataStr = getBackupData();
       const data = JSON.parse(dataStr);
@@ -142,6 +192,7 @@ export function Settings({
         ["id", "invoiceNumber", "customerName", "date", "dueDate", "totalAmount", "status"],
       ];
       const paymentsAoa = [["id", "invoiceId", "date", "amount"]];
+      let totalPaymentsCount = 0;
 
       (data.invoices || []).forEach((inv: any) => {
         invoicesAoa.push([
@@ -155,6 +206,7 @@ export function Settings({
         ]);
         (inv.payments || []).forEach((p: any) => {
           paymentsAoa.push([p.id, inv.id, p.date, p.amount]);
+          totalPaymentsCount += 1;
         });
       });
 
@@ -189,10 +241,24 @@ export function Settings({
       XLSX.utils.book_append_sheet(wb, wsInvoices, "Invoices");
       XLSX.utils.book_append_sheet(wb, wsPayments, "Payments");
 
-      XLSX.writeFile(wb, `backup_faktur_app_${getTodayLocalISO()}.xlsx`);
+      const byteSize = writeXlsxAndMeasure(XLSX.write, wb, filename);
+      void logActivity({
+        category: "DATA",
+        action: "BACKUP_EXCEL",
+        title: "Download backup data Excel",
+        targetId: filename,
+        description: `File ${filename} (${formatFileSize(byteSize)}), 3 sheet (Customers, Invoices, Payments), ${(data.invoices || []).length} faktur, ${(data.customers || []).length} konsumen, ${totalPaymentsCount} pembayaran`,
+      });
       showFeedback("success", "File backup Excel berhasil diunduh.");
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      void logActivity({
+        category: "DATA",
+        action: "BACKUP_EXCEL_ERROR",
+        title: "Gagal membuat backup data Excel",
+        targetId: filename,
+        description: err?.message || "Terjadi kesalahan saat membackup data ke Excel",
+      });
       showFeedback("error", "Terjadi kesalahan saat membackup ke Excel.");
     }
   };
@@ -204,7 +270,18 @@ export function Settings({
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
+      let parsedInv = 0;
+      let parsedCust = 0;
+      let isJsonValid = false;
       if (content) {
+        try {
+          const parsed = JSON.parse(content);
+          parsedInv = Array.isArray(parsed?.invoices) ? parsed.invoices.length : 0;
+          parsedCust = Array.isArray(parsed?.customers) ? parsed.customers.length : 0;
+          isJsonValid = true;
+        } catch {
+          isJsonValid = false;
+        }
         setPendingConfirm({
           title: "Konfirmasi Restore JSON",
           message:
@@ -214,13 +291,56 @@ export function Settings({
           onConfirm: () => {
             const success = onRestore(content);
             if (success) {
+              void logActivity({
+                category: "DATA",
+                action: "UPLOAD_RESTORE_JSON",
+                title: "Upload & restore backup data JSON",
+                targetId: file.name,
+                description: `File ${file.name} (${formatFileSize(file.size)}), ${parsedInv} faktur, ${parsedCust} konsumen dipulihkan`,
+              });
               showFeedback("success", "Data dari file JSON berhasil dipulihkan.");
             } else {
+              void logActivity({
+                category: "DATA",
+                action: "UPLOAD_RESTORE_JSON_ERROR",
+                title: "Gagal restore file JSON backup",
+                targetId: file.name,
+                description: `File ${file.name} (${formatFileSize(file.size)}): format isi JSON tidak valid`,
+              });
               showFeedback("error", "Gagal memulihkan data. Format file JSON tidak valid.");
             }
           },
+          onCancel: () => {
+            void logActivity({
+              category: "DATA",
+              action: "UPLOAD_RESTORE_JSON_CANCELLED",
+              title: "Batal restore backup data JSON",
+              targetId: file.name,
+              description: `Pengguna membatalkan konfirmasi upload file ${file.name} (${formatFileSize(file.size)})${isJsonValid ? ` berisi ${parsedInv} faktur, ${parsedCust} konsumen` : ""}`,
+            });
+          },
+        });
+      } else {
+        void logActivity({
+          category: "DATA",
+          action: "UPLOAD_RESTORE_JSON_ERROR",
+          title: "Upload restore file JSON kosong",
+          targetId: file.name,
+          description: `File ${file.name} (${formatFileSize(file.size)}): isi file kosong`,
         });
       }
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    };
+    reader.onerror = () => {
+      void logActivity({
+        category: "DATA",
+        action: "UPLOAD_RESTORE_JSON_ERROR",
+        title: "Gagal membaca file restore JSON",
+        targetId: file.name,
+        description: `File ${file.name} (${formatFileSize(file.size)}): gagal dibaca browser`,
+      });
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -243,10 +363,20 @@ export function Settings({
         const wsPayments = wb.Sheets["Payments"];
 
         if (!wsCustomers || !wsInvoices) {
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_RESTORE_EXCEL_ERROR",
+            title: "Gagal validasi sheet upload restore Excel",
+            targetId: file.name,
+            description: `File ${file.name} (${formatFileSize(file.size)}), sheet ditemukan: ${wb.SheetNames.join(", ") || "-"} (wajib ada sheet Customers & Invoices)`,
+          });
           showFeedback(
             "error",
             "Format file Excel tidak valid. Sheet Customers atau Invoices tidak ditemukan."
           );
+          if (fileInputExcelRef.current) {
+            fileInputExcelRef.current.value = "";
+          }
           return;
         }
 
@@ -277,6 +407,7 @@ export function Settings({
           .filter((c): c is NonNullable<typeof c> => c !== null);
 
         const paymentsMap: Record<string, any[]> = {};
+        let restoredPaymentsCount = 0;
         paymentsRaw.forEach((p, idx) => {
           const invId = cleanCellStr(p.invoiceId);
           const numAmount = Number(p.amount);
@@ -287,6 +418,7 @@ export function Settings({
             date: normalizeExcelDateToISO(p.date, todayISO),
             amount: numAmount,
           });
+          restoredPaymentsCount += 1;
         });
 
         const invoices = invoicesRaw
@@ -312,6 +444,13 @@ export function Settings({
           .filter((inv): inv is NonNullable<typeof inv> => inv !== null);
 
         if (customers.length === 0 && invoices.length === 0) {
+          void logActivity({
+            category: "DATA",
+            action: "UPLOAD_RESTORE_EXCEL_ERROR",
+            title: "Upload restore file Excel kosong",
+            targetId: file.name,
+            description: `File ${file.name} (${formatFileSize(file.size)}), sheet: ${wb.SheetNames.join(", ")}, tidak ada baris konsumen maupun faktur valid`,
+          });
           showFeedback(
             "error",
             "Tidak ada data konsumen atau faktur yang valid ditemukan di file Excel."
@@ -333,14 +472,44 @@ export function Settings({
           onConfirm: () => {
             const success = onRestore(JSON.stringify(appData));
             if (success) {
+              void logActivity({
+                category: "DATA",
+                action: "UPLOAD_RESTORE_EXCEL",
+                title: "Upload & restore backup data Excel",
+                targetId: file.name,
+                description: `File ${file.name} (${formatFileSize(file.size)}), sheet: ${wb.SheetNames.join(", ")}, ${invoices.length} faktur, ${customers.length} konsumen, ${restoredPaymentsCount} pembayaran dipulihkan`,
+              });
               showFeedback("success", "Data dari file Excel berhasil dipulihkan.");
             } else {
+              void logActivity({
+                category: "DATA",
+                action: "UPLOAD_RESTORE_EXCEL_ERROR",
+                title: "Gagal restore data Excel ke aplikasi",
+                targetId: file.name,
+                description: `File ${file.name} (${formatFileSize(file.size)}): data hasil parsing ditolak sistem`,
+              });
               showFeedback("error", "Gagal memulihkan data. Format isi Excel tidak valid.");
             }
           },
+          onCancel: () => {
+            void logActivity({
+              category: "DATA",
+              action: "UPLOAD_RESTORE_EXCEL_CANCELLED",
+              title: "Batal restore backup data Excel",
+              targetId: file.name,
+              description: `Pengguna membatalkan konfirmasi upload file ${file.name} (${formatFileSize(file.size)}) berisi ${invoices.length} faktur, ${customers.length} konsumen`,
+            });
+          },
         });
-      } catch (err) {
+      } catch (err: any) {
         console.error(err);
+        void logActivity({
+          category: "DATA",
+          action: "UPLOAD_RESTORE_EXCEL_ERROR",
+          title: "Gagal membaca file restore Excel",
+          targetId: file.name,
+          description: `File ${file.name} (${formatFileSize(file.size)}): ${err?.message || "gagal membaca file Excel"}`,
+        });
         showFeedback("error", "Terjadi kesalahan saat membaca file Excel.");
       }
 
@@ -418,7 +587,7 @@ export function Settings({
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             const locked = Boolean(
-              (tab.featureKey ? isFeatureLocked(tab.featureKey) : false) || tab.hasSubLocks
+              (tab.featureKey ? isBlocked(tab.featureKey) : false) || tab.hasSubLocks
             );
             return (
               <button
@@ -482,8 +651,11 @@ export function Settings({
             className="w-full"
           >
             {activeTab === "profil" && (
-              isFeatureLocked("SETTINGS_COMPANY_PROFILE") ? (
-                <FeatureLockedView featureName="Profil Usaha & Logo Perusahaan" />
+              isBlocked("SETTINGS_COMPANY_PROFILE") ? (
+                <FeatureLockedView
+                  featureName="Profil Usaha & Logo Perusahaan"
+                  reason={getBlockReason("SETTINGS_COMPANY_PROFILE") || "license"}
+                />
               ) : (
                 <CompanyProfilePanel
                   profile={companyProfile}
@@ -494,32 +666,45 @@ export function Settings({
             )}
 
             {activeTab === "navbar" && (
-              isFeatureLocked("SETTINGS_THEME_LAYOUT") ? (
-                <FeatureLockedView featureName="Tema 3D & Navbar" />
+              isBlocked("SETTINGS_THEME_LAYOUT") ? (
+                <FeatureLockedView
+                  featureName="Tema 3D & Navbar"
+                  reason={getBlockReason("SETTINGS_THEME_LAYOUT") || "license"}
+                />
               ) : (
                 <NavbarSettingsPanel companyProfile={companyProfile} />
               )
             )}
 
             {activeTab === "jam" && (
-              isFeatureLocked("SETTINGS_CLOCK") ? (
-                <FeatureLockedView featureName="Gaya Jam Realtime" />
+              isBlocked("SETTINGS_CLOCK") ? (
+                <FeatureLockedView
+                  featureName="Gaya Jam Realtime"
+                  reason={getBlockReason("SETTINGS_CLOCK") || "license"}
+                />
               ) : (
                 <ClockSettingsPanel />
               )
             )}
 
-            {activeTab === "login" && <LoginSettingsPanel />}
+            {activeTab === "login" && (
+              <LoginSettingsPanel onOpenActivityLog={onOpenActivityLog} />
+            )}
+
+            {activeTab === "database" && <DatabaseSettingsPanel />}
 
             {activeTab === "data" && (
-              isFeatureLocked("SETTINGS_DATA") ? (
-                <FeatureLockedView featureName="Backup, Restore & Reset Data" />
+              isBlocked("SETTINGS_DATA") ? (
+                <FeatureLockedView
+                  featureName="Backup, Restore & Reset Data"
+                  reason={getBlockReason("SETTINGS_DATA") || "license"}
+                />
               ) : (
               <div className="space-y-5">
             {/* Row 1: JSON & Excel Backup side-by-side */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {/* Backup & Restore JSON */}
-              {isFeatureLocked("SETTINGS_BACKUP_JSON") ? (
+              {isBlocked("SETTINGS_BACKUP_JSON") ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -530,16 +715,22 @@ export function Settings({
                         Backup & Restore (JSON) Dinonaktifkan
                       </h3>
                       <p className="text-xs text-amber-800">
-                        Fitur cadangan/pemulihan JSON dikunci sementara oleh Developer.
+                        {getBlockReason("SETTINGS_BACKUP_JSON") === "permission"
+                          ? "Akses fitur ini dibatasi oleh Superuser untuk akun Anda."
+                          : "Fitur cadangan/pemulihan JSON dikunci sementara oleh Developer."}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => openLicenseModal("Backup & Restore JSON")}
+                    onClick={() =>
+                      requestFeatureAccess("SETTINGS_BACKUP_JSON", "Backup & Restore JSON")
+                    }
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
                   >
-                    Buka / Aktivasi
+                    {getBlockReason("SETTINGS_BACKUP_JSON") === "permission"
+                      ? "Lihat Info Izin"
+                      : "Buka / Aktivasi"}
                   </button>
                 </div>
               ) : (
@@ -595,7 +786,7 @@ export function Settings({
               )}
 
               {/* Backup & Restore Excel */}
-              {isFeatureLocked("SETTINGS_BACKUP_EXCEL") ? (
+              {isBlocked("SETTINGS_BACKUP_EXCEL") ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -606,16 +797,22 @@ export function Settings({
                         Backup & Restore (Excel) Dinonaktifkan
                       </h3>
                       <p className="text-xs text-amber-800">
-                        Fitur cadangan/pemulihan Excel dikunci sementara oleh Developer.
+                        {getBlockReason("SETTINGS_BACKUP_EXCEL") === "permission"
+                          ? "Akses fitur ini dibatasi oleh Superuser untuk akun Anda."
+                          : "Fitur cadangan/pemulihan Excel dikunci sementara oleh Developer."}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => openLicenseModal("Backup & Restore Excel")}
+                    onClick={() =>
+                      requestFeatureAccess("SETTINGS_BACKUP_EXCEL", "Backup & Restore Excel")
+                    }
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
                   >
-                    Buka / Aktivasi
+                    {getBlockReason("SETTINGS_BACKUP_EXCEL") === "permission"
+                      ? "Lihat Info Izin"
+                      : "Buka / Aktivasi"}
                   </button>
                 </div>
               ) : (
@@ -674,7 +871,7 @@ export function Settings({
             {/* Row 2: Maintenance & Danger Zone side-by-side */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {/* Pemeliharaan Data */}
-              {isFeatureLocked("SETTINGS_RESET_DUE_DATES") ? (
+              {isBlocked("SETTINGS_RESET_DUE_DATES") ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -685,16 +882,25 @@ export function Settings({
                         Reset Tanggal Jatuh Tempo Dinonaktifkan
                       </h3>
                       <p className="text-xs text-amber-800">
-                        Fitur pemeliharaan jatuh tempo dikunci sementara oleh Developer.
+                        {getBlockReason("SETTINGS_RESET_DUE_DATES") === "permission"
+                          ? "Akses fitur ini dibatasi oleh Superuser untuk akun Anda."
+                          : "Fitur pemeliharaan jatuh tempo dikunci sementara oleh Developer."}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => openLicenseModal("Reset Tanggal Jatuh Tempo Otomatis")}
+                    onClick={() =>
+                      requestFeatureAccess(
+                        "SETTINGS_RESET_DUE_DATES",
+                        "Reset Tanggal Jatuh Tempo Otomatis"
+                      )
+                    }
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
                   >
-                    Buka / Aktivasi
+                    {getBlockReason("SETTINGS_RESET_DUE_DATES") === "permission"
+                      ? "Lihat Info Izin"
+                      : "Buka / Aktivasi"}
                   </button>
                 </div>
               ) : (
@@ -730,7 +936,7 @@ export function Settings({
               )}
 
               {/* Danger Zone */}
-              {isFeatureLocked("SETTINGS_RESET_DATA") ? (
+              {isBlocked("SETTINGS_RESET_DATA") ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -741,16 +947,22 @@ export function Settings({
                         Reset Semua Data Dinonaktifkan
                       </h3>
                       <p className="text-xs text-amber-800">
-                        Fitur penghapusan massal data dikunci sementara oleh Developer.
+                        {getBlockReason("SETTINGS_RESET_DATA") === "permission"
+                          ? "Akses fitur ini dibatasi oleh Superuser untuk akun Anda."
+                          : "Fitur penghapusan massal data dikunci sementara oleh Developer."}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => openLicenseModal("Reset Semua Data Permanen")}
+                    onClick={() =>
+                      requestFeatureAccess("SETTINGS_RESET_DATA", "Reset Semua Data Permanen")
+                    }
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white w-fit"
                   >
-                    Buka / Aktivasi
+                    {getBlockReason("SETTINGS_RESET_DATA") === "permission"
+                      ? "Lihat Info Izin"
+                      : "Buka / Aktivasi"}
                   </button>
                 </div>
               ) : (
@@ -790,8 +1002,11 @@ export function Settings({
         )}
 
             {activeTab === "panduan" && (
-              isFeatureLocked("SETTINGS_GUIDE") ? (
-                <FeatureLockedView featureName="Buku Panduan & Cetak PDF" />
+              isBlocked("SETTINGS_GUIDE") ? (
+                <FeatureLockedView
+                  featureName="Buku Panduan & Cetak PDF"
+                  reason={getBlockReason("SETTINGS_GUIDE") || "license"}
+                />
               ) : (
                 <UserGuide companyProfile={companyProfile} />
               )
@@ -806,7 +1021,10 @@ export function Settings({
       {pendingConfirm && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setPendingConfirm(null)}
+          onClick={() => {
+            pendingConfirm.onCancel?.();
+            setPendingConfirm(null);
+          }}
         >
           <div
             className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
@@ -831,7 +1049,10 @@ export function Settings({
               </div>
               <button
                 type="button"
-                onClick={() => setPendingConfirm(null)}
+                onClick={() => {
+                  pendingConfirm.onCancel?.();
+                  setPendingConfirm(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 aria-label="Tutup dialog"
               >
@@ -846,7 +1067,10 @@ export function Settings({
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setPendingConfirm(null)}
+                onClick={() => {
+                  pendingConfirm.onCancel?.();
+                  setPendingConfirm(null);
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Batal

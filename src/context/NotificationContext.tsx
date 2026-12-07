@@ -7,6 +7,7 @@ import {
   ViewState,
 } from "../types";
 import { formatCurrency } from "../utils";
+import { logActivity } from "../utils/activityLogger";
 
 export interface CreateNotificationInput {
   type: TransactionNotificationType;
@@ -267,15 +268,48 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   }, []);
 
   const markAllAsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setNotifications((prev) => {
+      const unread = prev.filter((n) => !n.read).length;
+      if (unread > 0) {
+        void logActivity({
+          category: "SETTINGS",
+          action: "NOTIFICATIONS_MARKED_READ",
+          title: `Tandai ${unread} Notifikasi Sudah Dibaca`,
+          description: `Menandai seluruh ${unread} notifikasi belum dibaca di pusat notifikasi sebagai telah dibaca.`,
+        });
+      }
+      return prev.map((n) => ({ ...n, read: true }));
+    });
   }, []);
 
   const deleteNotification = useCallback((id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    setNotifications((prev) => {
+      const target = prev.find((n) => n.id === id);
+      if (target) {
+        void logActivity({
+          category: "SETTINGS",
+          action: "NOTIFICATION_DELETED",
+          title: "Hapus 1 Notifikasi",
+          description: `Menghapus notifikasi "${target.title}".`,
+          targetId: id,
+        });
+      }
+      return prev.filter((n) => n.id !== id);
+    });
   }, []);
 
   const clearAllNotifications = useCallback(() => {
-    setNotifications([]);
+    setNotifications((prev) => {
+      if (prev.length > 0) {
+        void logActivity({
+          category: "SETTINGS",
+          action: "NOTIFICATIONS_CLEARED",
+          title: `Bersihkan ${prev.length} Riwayat Notifikasi`,
+          description: `Menghapus seluruh ${prev.length} notifikasi dari pusat notifikasi aplikasi.`,
+        });
+      }
+      return [];
+    });
     setActiveToasts([]);
   }, []);
 
@@ -284,12 +318,29 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   }, []);
 
   const updatePreferences = useCallback((partial: Partial<NotificationPreferences>) => {
-    setPreferences((prev) => ({ ...prev, ...partial }));
+    setPreferences((prev) => {
+      const next = { ...prev, ...partial };
+      void logActivity({
+        category: "SETTINGS",
+        action: "NOTIFICATION_PREFS_UPDATED",
+        title: "Preferensi Notifikasi Diperbarui",
+        description: `Toast: ${next.toastEnabled ? "Aktif" : "Nonaktif"} | Suara: ${
+          next.soundEnabled ? "Aktif" : "Nonaktif"
+        } | Notif Perangkat: ${next.deviceEnabled ? "Aktif" : "Nonaktif"}.`,
+      });
+      return next;
+    });
   }, []);
 
   const requestDevicePermission = useCallback(async (): Promise<DevicePermissionState> => {
     if (typeof window === "undefined" || !("Notification" in window)) {
       setDevicePermission("unsupported");
+      void logActivity({
+        category: "SETTINGS",
+        action: "NOTIFICATION_PERMISSION_REQUESTED",
+        title: "Permintaan Izin Notifikasi Perangkat (Tidak Didukung)",
+        description: "Browser atau perangkat tidak mendukung API Notifikasi Web.",
+      });
       return "unsupported";
     }
 
@@ -299,6 +350,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       if (result === "granted") {
         setPreferences((prev) => ({ ...prev, deviceEnabled: true }));
       }
+      void logActivity({
+        category: "SETTINGS",
+        action: "NOTIFICATION_PERMISSION_REQUESTED",
+        title: `Izin Notifikasi Perangkat: ${result.toUpperCase()}`,
+        description: `Hasil permintaan izin notifikasi browser/perangkat adalah "${result}".`,
+      });
       return result;
     } catch (err) {
       console.error("Permission request failed:", err);
@@ -324,6 +381,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         iconUrl,
         companyName
       );
+      void logActivity({
+        category: "SETTINGS",
+        action: "NOTIFICATION_TEST_SENT",
+        title: "Tes Notifikasi Dikirim",
+        description: `Mengirim simulasi notifikasi transaksi untuk ${companyName || "AF Faktur"}.`,
+      });
     },
     [notifyTransaction]
   );
