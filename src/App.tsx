@@ -64,7 +64,7 @@ import { cn } from "./utils";
 function AppContent() {
   const { notifyTransaction } = useNotifications();
   const store = useAppStore(notifyTransaction);
-  const { settings, activeTheme, toggleMinimized, setLayout } = useNavbar();
+  const { settings, activeTheme, activeFont, toggleMinimized, setLayout } = useNavbar();
   const { clockSettings } = useClock();
   const {
     isFullyLocked,
@@ -541,7 +541,9 @@ function AppContent() {
                 <LicenseSidebarWidget />
                 {!pwaLocked && <PWAInstallButton />}
                 <div className="hidden md:flex items-center justify-between px-1 text-[10px] text-gray-400">
-                  <span className="truncate">Tema: {activeTheme.name}</span>
+                  <span className="truncate">
+                    {activeTheme.name} · {activeFont.name}
+                  </span>
                   <button
                     onClick={() => setView("SETTINGS")}
                     className="hover:underline text-blue-500 font-semibold shrink-0 ml-1"

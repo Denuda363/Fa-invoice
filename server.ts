@@ -33,6 +33,7 @@ import type {
   MigrationMode,
   MigrationResult,
   MigrationScopes,
+  NavbarSettings,
   SupabaseTableCheck,
 } from "./src/types.ts";
 
@@ -1672,6 +1673,22 @@ async function startServer() {
           if (error) throw new Error(`Migrasi appData ke Supabase gagal: ${error.message}`);
           summary.migrated.invoices = nextInvoices.length;
           summary.migrated.customers = nextCustomers.length;
+
+          const srcAppearance = await firestoreGetDoc<NavbarSettings>("appConfig", "appearance").catch(
+            () => null
+          );
+          if (srcAppearance) {
+            await supabase
+              .from("app_config")
+              .upsert({
+                id: "appearance",
+                data: srcAppearance,
+                updated_at: nowIso,
+              })
+              .then(({ error: appErr }) => {
+                if (appErr) console.warn("Sync appearance to Supabase skipped:", appErr.message);
+              });
+          }
         }
 
         // ---- B. appAuth -> Supabase app_config('appAuth') ----
@@ -1824,6 +1841,19 @@ async function startServer() {
             });
             summary.migrated.invoices = nextInvoices.length;
             summary.migrated.customers = nextCustomers.length;
+          }
+
+          const { data: appRow } = await supabase
+            .from("app_config")
+            .select("data")
+            .eq("id", "appearance")
+            .maybeSingle();
+          if (appRow?.data) {
+            await firestoreSetDoc(
+              "appConfig",
+              "appearance",
+              appRow.data as Record<string, unknown>
+            ).catch((e) => console.warn("Sync appearance to Firebase skipped:", e));
           }
         }
 
@@ -2116,6 +2146,102 @@ async function startServer() {
     } catch (err) {
       console.error("GET /api/supabase/auth-config error:", err);
       res.status(500).json({ ok: false, error: "Gagal membaca konfigurasi login dari Supabase." });
+    }
+  });
+
+  // Appearance Config (Theme, Navbar & Font Style cross-device sync)
+  app.get("/api/supabase/appearance", async (_req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from("app_config")
+        .select("data")
+        .eq("id", "appearance")
+        .maybeSingle();
+      if (error) throw error;
+      res.json({ config: data?.data || null });
+    } catch (err) {
+      console.error("GET /api/supabase/appearance error:", err);
+      res.status(500).json({ ok: false, error: "Gagal membaca konfigurasi tampilan dari Supabase." });
+    }
+  });
+
+  app.put("/api/supabase/appearance", async (req: Request, res: Response) => {
+    const guard = await requireAppSessionIfEnabled(req, res);
+    if (!guard.ok) return;
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    const { config } = req.body as { config?: Partial<NavbarSettings> };
+    if (!config || typeof config !== "object" || typeof config.theme !== "string") {
+      res.status(400).json({ ok: false, error: "Konfigurasi tampilan tidak valid." });
+      return;
+    }
+
+    const validThemes = new Set([
+      "modern-light",
+      "midnight-dark",
+      "deep-navy",
+      "emerald-luxury",
+      "royal-purple",
+      "sunset-crimson",
+      "graphite-dark",
+      "soft-pastel",
+    ]);
+    const validLayouts = new Set(["sidebar", "topbar"]);
+    const validShapes = new Set(["rounded-lg", "rounded-full", "rounded-md"]);
+    const validTransitions = new Set([
+      "precision-3d",
+      "directional-glide",
+      "desk-tilt-3d",
+      "editorial-veil",
+      "executive-fade",
+    ]);
+
+    const cleanConfig: NavbarSettings & { updatedBy?: string } = {
+      theme: validThemes.has(config.theme) ? config.theme : "modern-light",
+      layout:
+        typeof config.layout === "string" && validLayouts.has(config.layout)
+          ? config.layout
+          : "sidebar",
+      isMinimized: Boolean(config.isMinimized),
+      buttonShape:
+        typeof config.buttonShape === "string" && validShapes.has(config.buttonShape)
+          ? config.buttonShape
+          : "rounded-lg",
+      pageTransition:
+        typeof config.pageTransition === "string" &&
+        validTransitions.has(config.pageTransition)
+          ? config.pageTransition
+          : "precision-3d",
+      fontId:
+        typeof config.fontId === "string" && config.fontId.trim()
+          ? config.fontId.trim().slice(0, 64)
+          : "plus-jakarta-sans",
+      updatedAt: new Date().toISOString(),
+      ...(guard.token?.username ? { updatedBy: guard.token.username.slice(0, 80) } : {}),
+    };
+
+    try {
+      const { error } = await supabase.from("app_config").upsert({
+        id: "appearance",
+        data: cleanConfig,
+        updated_at: cleanConfig.updatedAt,
+      });
+      if (error) throw error;
+      res.json({ ok: true, config: cleanConfig });
+    } catch (err) {
+      console.error("PUT /api/supabase/appearance error:", err);
+      res.status(500).json({ ok: false, error: "Gagal menyimpan konfigurasi tampilan ke Supabase." });
     }
   });
 

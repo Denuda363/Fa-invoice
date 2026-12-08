@@ -83,7 +83,7 @@ export function Settings({
   resetDueDates,
   onOpenActivityLog,
 }: SettingsProps) {
-  const { activeTheme } = useNavbar();
+  const { activeTheme, activeFont } = useNavbar();
   const { activeClockMeta } = useClock();
   const { isSuperuser, isLoginRequired } = useAuth();
   const { isBlocked, getBlockReason, requestFeatureAccess } = useFeatureAccess();
@@ -113,7 +113,7 @@ export function Settings({
     hasSubLocks?: boolean;
   }[] = [
     { id: "profil", label: "Profil", icon: Building2, featureKey: "SETTINGS_COMPANY_PROFILE" },
-    { id: "navbar", label: "Tema 3D", icon: Palette, featureKey: "SETTINGS_THEME_LAYOUT" },
+    { id: "navbar", label: "Tema 3D & Font", icon: Palette, featureKey: "SETTINGS_THEME_LAYOUT" },
     { id: "jam", label: "Gaya Jam", icon: Clock, featureKey: "SETTINGS_CLOCK" },
     {
       id: "login",
@@ -562,7 +562,7 @@ export function Settings({
                 Pengaturan Aplikasi
               </h2>
               <p className="mt-0.5 text-xs sm:text-sm text-slate-500">
-                Kelola profil usaha, tema 3D, gaya jam realtime, cadangan data, dan informasi sistem dalam tab terstruktur.
+                Kelola profil usaha, tema 3D, gaya font unik, gaya jam realtime, cadangan data, dan informasi sistem dalam tab terstruktur.
               </p>
             </div>
           </div>
@@ -572,6 +572,8 @@ export function Settings({
             <span className="font-semibold text-slate-700">{companyProfile.name || "AF Faktur"}</span>
             <span aria-hidden="true">·</span>
             <span>{activeTheme.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeFont.name}</span>
             <span aria-hidden="true">·</span>
             <span>{activeClockMeta.name}</span>
           </div>

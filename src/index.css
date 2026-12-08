@@ -1,8 +1,12 @@
 @import "tailwindcss";
 
+:root {
+  --app-font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
 @layer base {
   body {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: var(--app-font-family);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
   }
@@ -11,6 +15,11 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.app-3d-shell,
+.font-sans {
+  font-family: var(--app-font-family);
 }
 
 /* ============================================================================

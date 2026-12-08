@@ -75,6 +75,8 @@ export interface NavbarSettings {
   isMinimized: boolean;
   buttonShape: NavbarButtonShape;
   pageTransition?: PageTransitionStyleId;
+  fontId?: string;
+  updatedAt?: string;
 }
 
 export type ClockStyleId =

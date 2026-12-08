@@ -450,6 +450,76 @@
         }
       },
       "required": ["activeProvider", "updatedAt", "updatedBy"]
+    },
+    "AppearanceConfig": {
+      "title": "AppearanceConfig",
+      "description": "Cross-device synchronized application theme, navbar layout, button shape, page transition, and typography font style settings.",
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "string",
+          "enum": [
+            "modern-light",
+            "midnight-dark",
+            "deep-navy",
+            "emerald-luxury",
+            "royal-purple",
+            "sunset-crimson",
+            "graphite-dark",
+            "soft-pastel"
+          ],
+          "description": "Selected 3D color theme ID"
+        },
+        "layout": {
+          "type": "string",
+          "enum": ["sidebar", "topbar"],
+          "description": "Desktop navigation layout mode"
+        },
+        "isMinimized": {
+          "type": "boolean",
+          "description": "Whether the desktop sidebar is minimized"
+        },
+        "buttonShape": {
+          "type": "string",
+          "enum": ["rounded-lg", "rounded-full", "rounded-md"],
+          "description": "Navigation button corner radius preset"
+        },
+        "pageTransition": {
+          "type": "string",
+          "enum": [
+            "precision-3d",
+            "directional-glide",
+            "desk-tilt-3d",
+            "editorial-veil",
+            "executive-fade"
+          ],
+          "description": "Selected view transition animation preset"
+        },
+        "fontId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Selected typography font style identifier"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of last appearance change"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional username of actor who last changed appearance"
+        }
+      },
+      "required": [
+        "theme",
+        "layout",
+        "isMinimized",
+        "buttonShape",
+        "pageTransition",
+        "fontId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -468,6 +538,10 @@
     "/appConfig/databaseEngine": {
       "schema": "DatabaseEngineConfig",
       "description": "Active database provider pointer ('firebase' or 'supabase')"
+    },
+    "/appConfig/appearance": {
+      "schema": "AppearanceConfig",
+      "description": "Synchronized 3D theme, navbar layout, page transition, and typography font style across devices"
     },
     "/activationCodes/{codeId}": {
       "schema": "ActivationCode",

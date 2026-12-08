@@ -1,4 +1,8 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
+import { doc, onSnapshot, setDoc } from "firebase/firestore";
+import { db, handleFirestoreError, OperationType } from "../firebase";
+import { useDatabase } from "./DatabaseContext";
+import { apiFetch, onSessionTokenChange } from "../utils/authSessionBridge";
 import {
   NavbarSettings,
   NavbarThemeId,
@@ -7,6 +11,12 @@ import {
   PageTransitionStyleId,
 } from "../types";
 import { logActivity } from "../utils/activityLogger";
+import {
+  AppFontMeta,
+  DEFAULT_FONT_ID,
+  ensureFontLoaded,
+  getFontMeta,
+} from "../utils/fontCatalog";
 
 export interface NavbarThemeConfig {
   id: NavbarThemeId;
@@ -340,34 +350,83 @@ const DEFAULT_SETTINGS: NavbarSettings = {
   isMinimized: false,
   buttonShape: "rounded-lg",
   pageTransition: "precision-3d",
+  fontId: DEFAULT_FONT_ID,
+  updatedAt: new Date(0).toISOString(),
 };
 
 const STORAGE_KEY = "af_faktur_navbar_settings_v1";
 
+const VALID_THEMES = new Set(Object.keys(NAVBAR_THEMES));
+const VALID_LAYOUTS = new Set<NavbarLayoutMode>(["sidebar", "topbar"]);
+const VALID_SHAPES = new Set<NavbarButtonShape>(["rounded-lg", "rounded-full", "rounded-md"]);
+const VALID_TRANSITIONS = new Set<PageTransitionStyleId>(
+  PAGE_TRANSITION_STYLES.map((s) => s.id)
+);
+
+function normalizeAppearanceSettings(raw: Partial<NavbarSettings> | null | undefined): NavbarSettings {
+  const theme =
+    raw?.theme && VALID_THEMES.has(raw.theme)
+      ? (raw.theme as NavbarThemeId)
+      : DEFAULT_SETTINGS.theme;
+  const layout =
+    raw?.layout && VALID_LAYOUTS.has(raw.layout)
+      ? (raw.layout as NavbarLayoutMode)
+      : DEFAULT_SETTINGS.layout;
+  const buttonShape =
+    raw?.buttonShape && VALID_SHAPES.has(raw.buttonShape)
+      ? (raw.buttonShape as NavbarButtonShape)
+      : DEFAULT_SETTINGS.buttonShape;
+  const pageTransition =
+    raw?.pageTransition && VALID_TRANSITIONS.has(raw.pageTransition)
+      ? (raw.pageTransition as PageTransitionStyleId)
+      : DEFAULT_SETTINGS.pageTransition;
+  const fontId = getFontMeta(raw?.fontId).id;
+
+  return {
+    theme,
+    layout,
+    isMinimized: Boolean(raw?.isMinimized),
+    buttonShape,
+    pageTransition,
+    fontId,
+    updatedAt: typeof raw?.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : new Date().toISOString(),
+  };
+}
+
+function isSameAppearance(a: NavbarSettings, b: NavbarSettings): boolean {
+  return (
+    a.theme === b.theme &&
+    a.layout === b.layout &&
+    Boolean(a.isMinimized) === Boolean(b.isMinimized) &&
+    a.buttonShape === b.buttonShape &&
+    (a.pageTransition || "precision-3d") === (b.pageTransition || "precision-3d") &&
+    getFontMeta(a.fontId).id === getFontMeta(b.fontId).id
+  );
+}
+
 interface NavbarContextType {
   settings: NavbarSettings;
   activeTheme: NavbarThemeConfig;
+  activeFont: AppFontMeta;
   setTheme: (theme: NavbarThemeId) => void;
   setLayout: (layout: NavbarLayoutMode) => void;
   setIsMinimized: (minimized: boolean) => void;
   toggleMinimized: () => void;
   setButtonShape: (shape: NavbarButtonShape) => void;
   setPageTransition: (style: PageTransitionStyleId) => void;
+  setFontStyle: (fontId: string) => void;
   resetNavbarSettings: () => void;
 }
 
 const NavbarContext = createContext<NavbarContextType | undefined>(undefined);
 
 export function NavbarProvider({ children }: { children: React.ReactNode }) {
+  const { activeProvider, isEngineReady, resyncVersion } = useDatabase();
   const [settings, setSettings] = useState<NavbarSettings>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
-        };
+        return normalizeAppearanceSettings(JSON.parse(saved));
       }
     } catch (e) {
       console.error("Failed to read navbar settings from localStorage", e);
@@ -375,6 +434,22 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
     return DEFAULT_SETTINGS;
   });
 
+  const settingsRef = useRef<NavbarSettings>(settings);
+  settingsRef.current = settings;
+  const activeProviderRef = useRef(activeProvider);
+  activeProviderRef.current = activeProvider;
+
+  // Apply chosen font dynamically to document root & load Google Font stylesheet
+  useEffect(() => {
+    const fontMeta = getFontMeta(settings.fontId);
+    ensureFontLoaded(fontMeta.id);
+    if (typeof document !== "undefined") {
+      document.documentElement.style.setProperty("--app-font-family", fontMeta.cssFamily);
+      document.documentElement.setAttribute("data-app-font", fontMeta.id);
+    }
+  }, [settings.fontId]);
+
+  // Keep localStorage cache synchronized for instant first paint
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
@@ -383,31 +458,135 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
     }
   }, [settings]);
 
+  // Cross-device real-time sync via active database provider (Firebase Firestore or Supabase)
+  useEffect(() => {
+    if (!isEngineReady) return;
+    let cancelled = false;
+
+    const applyRemote = (remoteRaw: Partial<NavbarSettings> | null | undefined) => {
+      if (cancelled || !remoteRaw) return;
+      const normalized = normalizeAppearanceSettings(remoteRaw);
+      if (!isSameAppearance(settingsRef.current, normalized)) {
+        setSettings(normalized);
+      }
+    };
+
+    if (activeProvider === "firebase") {
+      const docRef = doc(db, "appConfig", "appearance");
+      const unsubscribe = onSnapshot(
+        docRef,
+        (snap) => {
+          if (snap.exists()) {
+            applyRemote(snap.data() as Partial<NavbarSettings>);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, "appConfig/appearance");
+        }
+      );
+      return () => {
+        cancelled = true;
+        unsubscribe();
+      };
+    }
+
+    // Supabase cross-device sync
+    const fetchSupabaseAppearance = async () => {
+      try {
+        const res = await apiFetch("/api/supabase/appearance");
+        if (!res.ok) return;
+        const json = (await res.json()) as { config?: Partial<NavbarSettings> | null };
+        if (json?.config) {
+          applyRemote(json.config);
+        }
+      } catch (err) {
+        console.warn("Failed reading appearance from Supabase:", err);
+      }
+    };
+
+    void fetchSupabaseAppearance();
+    const unsubToken = onSessionTokenChange(() => {
+      void fetchSupabaseAppearance();
+    });
+    const onFocus = () => void fetchSupabaseAppearance();
+    window.addEventListener("focus", onFocus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchSupabaseAppearance();
+      }
+    }, 6000);
+
+    return () => {
+      cancelled = true;
+      unsubToken();
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(interval);
+    };
+  }, [activeProvider, isEngineReady, resyncVersion]);
+
+  const persistAppearance = useCallback((nextSettings: NavbarSettings) => {
+    const payload = {
+      theme: nextSettings.theme,
+      layout: nextSettings.layout,
+      isMinimized: Boolean(nextSettings.isMinimized),
+      buttonShape: nextSettings.buttonShape,
+      pageTransition: nextSettings.pageTransition || "precision-3d",
+      fontId: getFontMeta(nextSettings.fontId).id,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (activeProviderRef.current === "supabase") {
+      void apiFetch("/api/supabase/appearance", {
+        method: "PUT",
+        body: JSON.stringify({ config: payload }),
+      }).catch((err) => {
+        console.error("Failed saving appearance to Supabase:", err);
+      });
+    } else {
+      setDoc(doc(db, "appConfig", "appearance"), payload).catch((err) => {
+        handleFirestoreError(err, OperationType.WRITE, "appConfig/appearance");
+      });
+    }
+  }, []);
+
+  const updateAndSync = useCallback(
+    (updater: (prev: NavbarSettings) => NavbarSettings) => {
+      const next = normalizeAppearanceSettings({
+        ...updater(settingsRef.current),
+        updatedAt: new Date().toISOString(),
+      });
+      setSettings(next);
+      persistAppearance(next);
+    },
+    [persistAppearance]
+  );
+
   const setTheme = (theme: NavbarThemeId) => {
-    if (settings.theme === theme) return;
-    setSettings((prev) => ({ ...prev, theme }));
+    if (settingsRef.current.theme === theme) return;
+    const prevTheme = settingsRef.current.theme;
+    updateAndSync((prev) => ({ ...prev, theme }));
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
       title: `Tema Navigasi Diubah ke "${NAVBAR_THEMES[theme]?.name || theme}"`,
-      description: `Pengaturan tema navigasi diubah dari ${settings.theme} menjadi ${theme}.`,
+      description: `Pengaturan tema 3D diubah dari ${prevTheme} menjadi ${theme} dan disinkronkan lintas perangkat.`,
     });
   };
 
   const setLayout = (layout: NavbarLayoutMode) => {
-    if (settings.layout === layout) return;
-    setSettings((prev) => ({ ...prev, layout }));
+    if (settingsRef.current.layout === layout) return;
+    updateAndSync((prev) => ({ ...prev, layout }));
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
       title: `Tata Letak Navigasi Diubah (${layout})`,
-      description: `Mode tata letak menu navigasi diubah menjadi ${layout}.`,
+      description: `Mode tata letak menu navigasi diubah menjadi ${layout} dan disinkronkan lintas perangkat.`,
     });
   };
 
   const setIsMinimized = (isMinimized: boolean) => {
-    if (settings.isMinimized === isMinimized) return;
-    setSettings((prev) => ({ ...prev, isMinimized }));
+    if (settingsRef.current.isMinimized === isMinimized) return;
+    updateAndSync((prev) => ({ ...prev, isMinimized }));
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
@@ -417,8 +596,8 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
   };
 
   const toggleMinimized = () => {
-    const nextMin = !settings.isMinimized;
-    setSettings((prev) => ({ ...prev, isMinimized: nextMin }));
+    const nextMin = !settingsRef.current.isMinimized;
+    updateAndSync((prev) => ({ ...prev, isMinimized: nextMin }));
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
@@ -428,8 +607,8 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setButtonShape = (buttonShape: NavbarButtonShape) => {
-    if (settings.buttonShape === buttonShape) return;
-    setSettings((prev) => ({ ...prev, buttonShape }));
+    if (settingsRef.current.buttonShape === buttonShape) return;
+    updateAndSync((prev) => ({ ...prev, buttonShape }));
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
@@ -439,40 +618,64 @@ export function NavbarProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setPageTransition = (pageTransition: PageTransitionStyleId) => {
-    if (settings.pageTransition === pageTransition) return;
-    setSettings((prev) => ({ ...prev, pageTransition }));
+    if (settingsRef.current.pageTransition === pageTransition) return;
+    const prevTrans = settingsRef.current.pageTransition;
+    updateAndSync((prev) => ({ ...prev, pageTransition }));
     const meta = PAGE_TRANSITION_STYLES.find((s) => s.id === pageTransition);
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_UPDATED",
       title: `Animasi Transisi Halaman Diubah (${meta?.name || pageTransition})`,
-      description: `Gaya transisi halaman diubah dari ${settings.pageTransition} menjadi ${pageTransition}.`,
+      description: `Gaya transisi halaman diubah dari ${prevTrans} menjadi ${pageTransition}.`,
+    });
+  };
+
+  const setFontStyle = (fontId: string) => {
+    const targetMeta = getFontMeta(fontId);
+    const currentId = getFontMeta(settingsRef.current.fontId).id;
+    if (currentId === targetMeta.id) return;
+    updateAndSync((prev) => ({ ...prev, fontId: targetMeta.id }));
+    void logActivity({
+      category: "SETTINGS",
+      action: "FONT_STYLE_UPDATED",
+      title: `Gaya Font Diubah ke "${targetMeta.name}"`,
+      description: `Tipografi aplikasi diubah ke ${targetMeta.name} (${targetMeta.category}) dan disinkronkan lintas perangkat.`,
+      targetId: targetMeta.id,
     });
   };
 
   const resetNavbarSettings = () => {
-    setSettings(DEFAULT_SETTINGS);
+    const resetTarget: NavbarSettings = {
+      ...DEFAULT_SETTINGS,
+      updatedAt: new Date().toISOString(),
+    };
+    setSettings(resetTarget);
+    persistAppearance(resetTarget);
     void logActivity({
       category: "SETTINGS",
       action: "NAVBAR_SETTINGS_RESET",
-      title: "Pengaturan Tampilan & Navigasi Direset",
-      description: "Mengembalikan pengaturan tema, tata letak, dan animasi transisi ke bawaan pabrik.",
+      title: "Pengaturan Tampilan, Font & Navigasi Direset",
+      description:
+        "Mengembalikan pengaturan tema, gaya font, tata letak, dan animasi transisi ke bawaan pabrik.",
     });
   };
 
   const activeTheme = NAVBAR_THEMES[settings.theme] || NAVBAR_THEMES["modern-light"];
+  const activeFont = getFontMeta(settings.fontId);
 
   return (
     <NavbarContext.Provider
       value={{
         settings,
         activeTheme,
+        activeFont,
         setTheme,
         setLayout,
         setIsMinimized,
         toggleMinimized,
         setButtonShape,
         setPageTransition,
+        setFontStyle,
         resetNavbarSettings,
       }}
     >

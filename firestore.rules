@@ -413,6 +413,51 @@ service cloud.firestore {
         && data.updatedBy is string && data.updatedBy.size() <= 100;
     }
 
+    function isValidAppearanceConfig(data) {
+      return data.keys().hasAll([
+          'theme',
+          'layout',
+          'isMinimized',
+          'buttonShape',
+          'pageTransition',
+          'fontId',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'theme',
+          'layout',
+          'isMinimized',
+          'buttonShape',
+          'pageTransition',
+          'fontId',
+          'updatedAt',
+          'updatedBy'
+        ])
+        && data.theme in [
+          'modern-light',
+          'midnight-dark',
+          'deep-navy',
+          'emerald-luxury',
+          'royal-purple',
+          'sunset-crimson',
+          'graphite-dark',
+          'soft-pastel'
+        ]
+        && data.layout in ['sidebar', 'topbar']
+        && data.isMinimized is bool
+        && data.buttonShape in ['rounded-lg', 'rounded-full', 'rounded-md']
+        && data.pageTransition in [
+          'precision-3d',
+          'directional-glide',
+          'desk-tilt-3d',
+          'editorial-veil',
+          'executive-fade'
+        ]
+        && data.fontId is string && data.fontId.size() >= 1 && data.fontId.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('updatedBy' in data) || isNullableString(data.updatedBy, 100));
+    }
+
     match /test/connection {
       allow read: if true;
     }
@@ -434,6 +479,11 @@ service cloud.firestore {
     match /appConfig/databaseEngine {
       allow read: if true;
       allow create, update: if isValidDatabaseEngineConfig(incoming());
+    }
+
+    match /appConfig/appearance {
+      allow read: if true;
+      allow create, update: if isValidAppearanceConfig(incoming());
     }
 
     match /activationCodes/{codeId} {

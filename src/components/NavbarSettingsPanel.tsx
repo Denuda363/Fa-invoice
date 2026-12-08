@@ -1,16 +1,23 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   useNavbar,
   NAVBAR_THEMES,
   PAGE_TRANSITION_STYLES,
 } from "../context/NavbarContext";
+import { useDatabase } from "../context/DatabaseContext";
 import {
   NavbarLayoutMode,
   NavbarButtonShape,
   PageTransitionStyleId,
   CompanyProfile,
 } from "../types";
+import {
+  APP_FONT_CATALOG,
+  APP_FONT_CATEGORIES,
+  AppFontCategory,
+  ensureFontsBatchLoaded,
+} from "../utils/fontCatalog";
 import { CompanyLogo } from "./CompanyLogo";
 import {
   Palette,
@@ -28,6 +35,10 @@ import {
   FilePlus,
   Sparkles,
   Play,
+  Type,
+  Search,
+  RefreshCw,
+  X,
 } from "lucide-react";
 
 interface NavbarSettingsPanelProps {
@@ -38,17 +49,23 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
   const {
     settings,
     activeTheme,
+    activeFont,
     setTheme,
     setLayout,
     toggleMinimized,
     setButtonShape,
     setPageTransition,
+    setFontStyle,
     resetNavbarSettings,
   } = useNavbar();
+  const { activeProvider } = useDatabase();
 
   const [categoryFilter, setCategoryFilter] = useState<
     "ALL" | "Terang" | "Gelap" | "Warna-Warni"
   >("ALL");
+  const [fontCategoryFilter, setFontCategoryFilter] = useState<"ALL" | AppFontCategory>("ALL");
+  const [fontSearch, setFontSearch] = useState("");
+  const [customPreviewText, setCustomPreviewText] = useState("");
   const [previewStep, setPreviewStep] = useState(0);
 
   const currentTransition: PageTransitionStyleId =
@@ -63,6 +80,26 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
       ? themesList
       : themesList.filter((t) => t.category === categoryFilter);
 
+  const filteredFonts = useMemo(() => {
+    const q = fontSearch.trim().toLowerCase();
+    return APP_FONT_CATALOG.filter((font) => {
+      const catMatch = fontCategoryFilter === "ALL" || font.category === fontCategoryFilter;
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        font.name.toLowerCase().includes(q) ||
+        font.styleTag.toLowerCase().includes(q) ||
+        font.category.toLowerCase().includes(q) ||
+        font.description.toLowerCase().includes(q)
+      );
+    });
+  }, [fontCategoryFilter, fontSearch]);
+
+  // Lazy-load Google Fonts stylesheets for the visible font gallery cards
+  useEffect(() => {
+    ensureFontsBatchLoaded(filteredFonts);
+  }, [filteredFonts]);
+
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-6">
       {/* Header */}
@@ -72,18 +109,25 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
             <Palette size={21} />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Tampilan & Tema 3D Navbar</h3>
+            <h3 className="text-lg font-bold text-slate-900">Tampilan, Tema 3D & Gaya Font</h3>
             <p className="text-xs sm:text-sm text-slate-500">
-              Seluruh tema kini hadir dalam desain 3D berdimensi dengan tombol timbul, bevel halus, dan mode minimize.
+              Seluruh perubahan tema dan gaya font otomatis tersinkronisasi ke semua perangkat yang terhubung.
             </p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-emerald-700 font-semibold">
+              <RefreshCw size={11} className="shrink-0" />
+              <span>
+                Sinkronisasi Lintas Perangkat Aktif ·{" "}
+                {activeProvider === "supabase" ? "Supabase Cloud" : "Firebase Realtime"}
+              </span>
+            </div>
           </div>
         </div>
 
         <button
           type="button"
           onClick={resetNavbarSettings}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg border-b-2 border-slate-300 transition-all self-start sm:self-auto"
-          title="Kembalikan navbar ke pengaturan default"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg border-b-2 border-slate-300 transition-all self-start sm:self-auto whitespace-nowrap shrink-0"
+          title="Kembalikan tema, font, dan navbar ke pengaturan default"
         >
           <RotateCcw size={13} />
           <span>Reset Gaya Default</span>
@@ -92,14 +136,20 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
 
       {/* Live Preview Box */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
             <Box size={14} className="text-indigo-600" />
-            Pratinjau Langsung Tema 3D
+            Pratinjau Langsung Tema 3D & Tipografi
           </span>
-          <span className="text-xs text-slate-500">
-            Tema Aktif: <strong className="text-slate-800">{activeTheme.name}</strong>
-          </span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+            <span>
+              Tema: <strong className="text-slate-800">{activeTheme.name}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Font: <strong className="text-slate-800">{activeFont.name}</strong>
+            </span>
+          </div>
         </div>
 
         <div className={`rounded-2xl border border-slate-200 p-4 overflow-hidden ${activeTheme.appBg}`}>
@@ -112,7 +162,7 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400 swatch-3d-sphere inline-block shrink-0" />
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 swatch-3d-sphere inline-block shrink-0" />
                 <span className="ml-2 font-bold text-slate-700 break-words whitespace-normal leading-snug">
-                  {brandName} · Mode 3D
+                  {brandName} · {activeFont.name}
                 </span>
               </div>
               <span className="text-[10px] font-semibold text-slate-500 shrink-0">
@@ -183,25 +233,24 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
 
                 {/* Bottom hint inside preview */}
                 <div className="pt-2 border-t border-white/10 text-center">
-                  <span className={`text-[9px] font-medium ${activeTheme.isDark ? "text-slate-400" : "text-slate-400"}`}>
+                  <span className="text-[9px] font-medium text-slate-400">
                     {settings.isMinimized ? "80px" : "288px"}
                   </span>
                 </div>
               </div>
 
               {/* Mini 3D Main Content Area */}
-              <div className="flex-1 min-w-0 p-3.5 flex flex-col justify-between">
+              <div className="flex-1 min-w-0 p-3.5 flex flex-col justify-between gap-2.5">
                 <div>
-                  {settings.isMinimized ? (
-                    <div className="mb-2.5 px-2.5 py-1.5 rounded-lg bg-white/80 border border-slate-200 flex items-center gap-2">
-                      <span className="text-[11px] font-extrabold text-slate-800 break-words whitespace-normal">
-                        {brandName}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="h-4 bg-slate-300/80 rounded-md w-1/3 mb-3 shadow-inner" />
-                  )}
-                  <div className="grid grid-cols-3 gap-2.5 mb-2">
+                  <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-white/90 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900 break-words whitespace-normal">
+                      {customPreviewText.trim() || `${brandName} · Faktur #INV-2026-089`}
+                    </span>
+                    <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                      Rp 14.750.000
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2.5">
                     <div className="h-10 bg-white border border-slate-200 border-b-[3px] border-b-slate-300 rounded-lg p-1.5 shadow-xs">
                       <div className="h-2 bg-blue-100 rounded w-2/3 mb-1" />
                       <div className="h-2.5 bg-blue-600 rounded w-1/2" />
@@ -217,7 +266,7 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
                   </div>
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  Seluruh kartu, tombol, dan navigasi otomatis menyesuaikan kedalaman 3D dari tema terpilih.
+                  Perubahan tema 3D dan gaya font langsung diikuti di semua perangkat secara otomatis.
                 </div>
               </div>
             </div>
@@ -248,7 +297,7 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
         <button
           type="button"
           onClick={toggleMinimized}
-          className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
+          className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shrink-0 whitespace-nowrap ${
             settings.isMinimized
               ? "bg-blue-600 text-white hover:bg-blue-700"
               : "bg-white text-slate-700 border border-slate-300 border-b-[3px] border-b-slate-400 hover:bg-slate-50 active:translate-y-0.5"
@@ -277,24 +326,24 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
               Galeri Tema 3D ({themesList.length} Gaya Pilihan)
             </h4>
             <p className="text-xs text-slate-500">
-              Setiap tema dilengkapi efek kedalaman 3D, highlight sudut atas, dan tombol navigasi timbul.
+              Setiap tema dilengkapi efek kedalaman 3D, highlight sudut atas, dan sinkronisasi otomatis antar perangkat.
             </p>
           </div>
 
           {/* Category Tabs */}
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto text-xs">
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto text-xs overflow-x-auto">
             {(["ALL", "Terang", "Gelap", "Warna-Warni"] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setCategoryFilter(cat)}
-                className={`px-3 py-1 rounded-lg font-semibold transition-all ${
+                className={`px-3 py-1 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
                   categoryFilter === cat
                     ? "bg-white text-slate-900 shadow-[0_2px_0_#cbd5e1]"
                     : "text-slate-500 hover:text-slate-900"
                 }`}
               >
-                {cat === "ALL" ? "Semua (8)" : cat}
+                {cat === "ALL" ? `Semua (${themesList.length})` : cat}
               </button>
             ))}
           </div>
@@ -376,7 +425,197 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
         </div>
       </div>
 
-      {/* Feature 3: Button Shape & Density */}
+      {/* Feature 3: Galeri Gaya Font Unik & Keren (54 Pilihan Font) */}
+      <div className="space-y-4 pt-5 border-t border-slate-100">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h4 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-1.5">
+              <Type size={16} className="text-indigo-600" />
+              Galeri Gaya Font Unik & Keren ({APP_FONT_CATALOG.length} Gaya Pilihan)
+            </h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pilih tipografi aplikasi favorit Anda — mulai dari gaya modern, serif editorial, futuristik cyber, poster tegas, retro piksel, hingga kaligrafi & monospace.
+            </p>
+          </div>
+
+          <div className="text-xs text-slate-600 shrink-0">
+            Font Aktif:{" "}
+            <span className="font-bold text-indigo-700" style={{ fontFamily: activeFont.cssFamily }}>
+              {activeFont.name}
+            </span>
+          </div>
+        </div>
+
+        {/* Search + Custom Preview Input */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="relative">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={fontSearch}
+              onChange={(e) => setFontSearch(e.target.value)}
+              placeholder="Cari nama font atau gaya (misal: Orbitron, Serif, Retro, Mono)..."
+              className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 focus:bg-white transition-all"
+            />
+            {fontSearch && (
+              <button
+                type="button"
+                onClick={() => setFontSearch("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="Hapus pencarian font"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+
+          <div className="relative">
+            <input
+              type="text"
+              value={customPreviewText}
+              onChange={(e) => setCustomPreviewText(e.target.value)}
+              placeholder={`Ketik teks pratinjau (default: contoh kalimat tiap font)...`}
+              maxLength={60}
+              className="w-full px-3.5 pr-8 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 focus:bg-white transition-all"
+            />
+            {customPreviewText && (
+              <button
+                type="button"
+                onClick={() => setCustomPreviewText("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="Reset teks pratinjau"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Font Category Filter Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs">
+          <button
+            type="button"
+            onClick={() => setFontCategoryFilter("ALL")}
+            className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+              fontCategoryFilter === "ALL"
+                ? "bg-white text-slate-900 shadow-[0_2px_0_#cbd5e1]"
+                : "text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            Semua ({APP_FONT_CATALOG.length})
+          </button>
+          {APP_FONT_CATEGORIES.map((cat) => {
+            const count = APP_FONT_CATALOG.filter((f) => f.category === cat).length;
+            const isActive = fontCategoryFilter === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setFontCategoryFilter(cat)}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? "bg-white text-slate-900 shadow-[0_2px_0_#cbd5e1]"
+                    : "text-slate-500 hover:text-slate-900"
+                }`}
+              >
+                {cat} ({count})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+          <span>
+            Menampilkan <strong className="text-slate-700">{filteredFonts.length}</strong> dari{" "}
+            <strong className="text-slate-700">{APP_FONT_CATALOG.length}</strong> gaya font unik
+          </span>
+          <span className="hidden sm:inline">
+            Klik kartu font untuk langsung menerapkannya ke seluruh perangkat
+          </span>
+        </div>
+
+        {/* 54-Font Grid */}
+        {filteredFonts.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-700">
+              Tidak ada font yang cocok dengan kata kunci &ldquo;{fontSearch}&rdquo;
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setFontSearch("");
+                setFontCategoryFilter("ALL");
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Tampilkan Semua {APP_FONT_CATALOG.length} Font
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[540px] overflow-y-auto p-1 pr-1.5">
+            {filteredFonts.map((font) => {
+              const isSelected = activeFont.id === font.id;
+              const previewHeadline = customPreviewText.trim() || font.samplePhrase;
+              return (
+                <button
+                  key={font.id}
+                  type="button"
+                  onClick={() => setFontStyle(font.id)}
+                  className={`group text-left p-3.5 rounded-xl border transition-all duration-150 flex flex-col justify-between gap-2.5 ${
+                    isSelected
+                      ? "border-indigo-600 border-b-[3px] border-b-indigo-700 bg-indigo-50/45 ring-2 ring-indigo-500/20 shadow-sm"
+                      : "border-slate-200 border-b-[3px] border-b-slate-300 bg-white hover:border-indigo-300 hover:bg-slate-50/70"
+                  }`}
+                >
+                  {/* Top metadata row (unboxed per zero-pill design rules) */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
+                        <span className="font-semibold text-indigo-600">{font.styleTag}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{font.category}</span>
+                      </div>
+                      <h5 className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+                        {font.name}
+                      </h5>
+                    </div>
+
+                    {isSelected ? (
+                      <span className="w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-[0_2px_0_#3730a3]">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-slate-400 group-hover:text-indigo-600 shrink-0">
+                        Pakai
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Live Typography Specimen rendered in its actual font */}
+                  <div
+                    className="rounded-lg bg-slate-50/90 border border-slate-200/80 px-3 py-2.5 space-y-1 min-h-[68px] flex flex-col justify-center"
+                    style={{ fontFamily: font.cssFamily }}
+                  >
+                    <div className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug break-words">
+                      {previewHeadline}
+                    </div>
+                    <div className="text-[11px] text-slate-600 tabular-nums">
+                      INV-2026-089 · Rp 12.500.000
+                    </div>
+                  </div>
+
+                  {/* Short description */}
+                  <p className="text-[11px] text-slate-500 leading-snug line-clamp-2">
+                    {font.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Feature 4: Button Shape & Density */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100">
         {/* Button Shape */}
         <div className="space-y-2">
@@ -459,7 +698,7 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
         </div>
       </div>
 
-      {/* Feature 4: Gaya Transisi Perpindahan Halaman */}
+      {/* Feature 5: Gaya Transisi Perpindahan Halaman */}
       <div className="space-y-3.5 pt-5 border-t border-slate-100">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -475,7 +714,7 @@ export function NavbarSettingsPanel({ companyProfile }: NavbarSettingsPanelProps
           <button
             type="button"
             onClick={() => setPreviewStep((s) => s + 1)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors self-start sm:self-auto whitespace-nowrap"
           >
             <Play size={12} />
             <span>Uji Transisi</span>
