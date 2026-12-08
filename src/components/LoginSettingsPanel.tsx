@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   KeyRound,
   Lock,
@@ -51,10 +51,13 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
     accounts,
     activeAccountCount,
     activeSuperuserCount,
+    totalSuperuserCount,
     isLoginRequired,
+    isAuthenticated,
     isSuperuser,
     canManageAccounts,
     currentUser,
+    verifySuperuserSession,
     logout,
     setLoginEnabled,
     addLoginAccount,
@@ -79,6 +82,14 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
   const [ownNewPass, setOwnNewPass] = useState("");
   const [ownConfirmPass, setOwnConfirmPass] = useState("");
   const [isSavingOwnPass, setIsSavingOwnPass] = useState(false);
+
+  // Superuser verification (when login gate is off or session unverified)
+  const [verifyUsername, setVerifyUsername] = useState("");
+  const [verifyPassword, setVerifyPassword] = useState("");
+  const [showVerifyPass, setShowVerifyPass] = useState(false);
+  const [isVerifyingSuperuser, setIsVerifyingSuperuser] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const verifyInputRef = useRef<HTMLInputElement>(null);
 
   // Add/Edit Modal State
   const [modalState, setModalState] = useState<AccountModalState | null>(null);
@@ -109,6 +120,34 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
     }, 5500);
   };
 
+  const focusSuperuserVerify = () => {
+    verifyInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    window.setTimeout(() => verifyInputRef.current?.focus(), 200);
+  };
+
+  const handleVerifySuperuserSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isVerifyingSuperuser) return;
+    setVerifyError(null);
+    setIsVerifyingSuperuser(true);
+    try {
+      const res = await verifySuperuserSession(verifyUsername, verifyPassword);
+      if (!res.ok) {
+        setVerifyError(res.error || "Gagal memverifikasi akun Superuser.");
+        return;
+      }
+      setVerifyUsername("");
+      setVerifyPassword("");
+      setVerifyError(null);
+      showNotice(
+        "success",
+        "Verifikasi Superuser berhasil. Anda sekarang dapat mengedit/menghapus akun Superuser dan mengatur hak akses."
+      );
+    } finally {
+      setIsVerifyingSuperuser(false);
+    }
+  };
+
   const filteredAccounts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return accounts;
@@ -125,7 +164,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
     setModalError(null);
     setFormUsername("");
     setFormDisplayName("");
-    const needsFirstSuperuser = activeSuperuserCount === 0;
+    const needsFirstSuperuser = totalSuperuserCount === 0;
     setFormRole(needsFirstSuperuser ? "superuser" : "user");
     setFormRoleLabel(needsFirstSuperuser ? "Superuser" : "");
     setFormPermissions([...ALL_APP_FEATURE_KEYS]);
@@ -139,6 +178,14 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
   };
 
   const openEditModal = (acc: AppLoginAccount) => {
+    if (acc.role === "superuser" && !isSuperuser) {
+      showNotice(
+        "error",
+        "Akun Superuser hanya dapat diedit oleh akun Superuser. Verifikasi akun Superuser terlebih dahulu."
+      );
+      focusSuperuserVerify();
+      return;
+    }
     setModalError(null);
     setFormUsername(acc.username);
     setFormDisplayName(acc.displayName);
@@ -163,6 +210,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
   };
 
   const togglePermissionKey = (key: AppFeatureKey) => {
+    if (!isSuperuser) return;
     setFormPermissions((prev) => {
       const exists = prev.includes(key);
       if (exists) {
@@ -181,6 +229,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
   };
 
   const togglePermissionCategory = (category: FeatureCategory) => {
+    if (!isSuperuser) return;
     const catKeys = APP_FEATURE_CATALOG.filter((f) => f.category === category).map(
       (f) => f.key
     );
@@ -265,16 +314,23 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
 
     setIsSubmittingAccount(true);
     try {
-      const effectivePermissions =
-        formRole === "superuser" ? [...ALL_APP_FEATURE_KEYS] : formPermissions;
+      const canAssignSuperuser =
+        isSuperuser || (modalState.mode === "add" && totalSuperuserCount === 0);
+      const effectiveRole: AppAccountRole =
+        formRole === "superuser" && !canAssignSuperuser ? "user" : formRole;
 
       if (modalState.mode === "add") {
         const created = await addLoginAccount({
           username: cleanUsername,
           displayName: formDisplayName,
           roleLabel: formRoleLabel,
-          role: formRole,
-          permissions: effectivePermissions,
+          role: effectiveRole,
+          permissions:
+            effectiveRole === "superuser"
+              ? [...ALL_APP_FEATURE_KEYS]
+              : isSuperuser
+              ? formPermissions
+              : undefined,
           password: cleanPass,
           isActive: formIsActive,
         });
@@ -289,20 +345,31 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
         const targetAcc = accounts.find((a) => a.id === modalState.accountId);
         const effectiveUsername =
           usernameLocked && targetAcc ? targetAcc.username : cleanUsername;
+        const nextRoleForEdit: AppAccountRole =
+          targetAcc && targetAcc.role !== "superuser" && effectiveRole === "superuser" && !isSuperuser
+            ? targetAcc.role
+            : effectiveRole;
 
         const updated = await updateLoginAccount(modalState.accountId, {
           username: effectiveUsername,
           displayName: formDisplayName,
           roleLabel: formRoleLabel,
-          role: formRole,
-          permissions: effectivePermissions,
+          role: nextRoleForEdit,
+          permissions:
+            nextRoleForEdit === "superuser"
+              ? [...ALL_APP_FEATURE_KEYS]
+              : isSuperuser
+              ? formPermissions
+              : undefined,
           newPassword: cleanPass || undefined,
           isActive: formIsActive,
         });
         setModalState(null);
         showNotice(
           "success",
-          `Akun "${updated.username}" & hak aksesnya berhasil diperbarui.`
+          isSuperuser
+            ? `Akun "${updated.username}" & hak aksesnya berhasil diperbarui.`
+            : `Profil akun "${updated.username}" berhasil diperbarui.`
         );
       }
     } catch (err) {
@@ -400,7 +467,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                   ? "Aktif"
                   : "Nonaktif (Default)"}
               </span>
-              {currentUser && isLoginRequired && (
+              {currentUser && isAuthenticated && (
                 <span
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
                     currentUser.role === "superuser"
@@ -415,7 +482,12 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                   )}
                   <span>
                     {currentUser.username} (
-                    {currentUser.role === "superuser" ? "Superuser" : "Standar"})
+                    {currentUser.role === "superuser"
+                      ? isLoginRequired
+                        ? "Superuser"
+                        : "Superuser Terverifikasi"
+                      : "Standar"}
+                    )
                   </span>
                 </span>
               )}
@@ -423,7 +495,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
               {authConfig.enabled && activeAccountCount > 0
                 ? `Login aktif dengan ${activeAccountCount} akun (${activeSuperuserCount} Superuser berakses penuh).`
-                : "Secara default fitur login nonaktif. Buat akun Superuser & atur hak akses akun lain sebelum mengaktifkan."}
+                : "Secara default fitur login nonaktif. Akun Superuser & pengeditan hak akses hanya dapat dikelola setelah masuk sebagai Superuser."}
             </p>
           </div>
         </div>
@@ -439,14 +511,14 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
               <span>Buka Log Aktivitas</span>
             </button>
           )}
-          {isLoginRequired && (
+          {(isLoginRequired || isAuthenticated) && (
             <button
               type="button"
               onClick={logout}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition-colors"
             >
               <LogOut size={15} />
-              <span>Kunci / Keluar Sesi</span>
+              <span>{isLoginRequired ? "Kunci / Keluar Sesi" : "Keluar Mode Superuser"}</span>
             </button>
           )}
         </div>
@@ -690,6 +762,92 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
               </button>
             </div>
 
+            {!isSuperuser && totalSuperuserCount > 0 && (
+              <form
+                onSubmit={handleVerifySuperuserSubmit}
+                className="rounded-2xl border border-amber-300 bg-gradient-to-br from-amber-50 to-orange-50/60 p-4 sm:p-5 space-y-3.5"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                    <Crown size={18} />
+                  </div>
+                  <div className="space-y-0.5">
+                    <h5 className="text-xs sm:text-sm font-extrabold text-amber-950">
+                      Verifikasi Akun Superuser (Wajib untuk Kelola Superuser &amp; Edit Hak Akses)
+                    </h5>
+                    <p className="text-[11px] sm:text-xs text-amber-900/90 leading-relaxed">
+                      Akun Superuser hanya dapat diedit atau dihapus oleh akun Superuser, dan edit hak akses akun hanya dapat dilakukan oleh akun Superuser. Masuk dengan kredensial akun Superuser untuk membuka akses penuh di bawah ini.
+                    </p>
+                  </div>
+                </div>
+
+                {verifyError && (
+                  <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
+                    <AlertCircle size={14} className="shrink-0 text-rose-600" />
+                    <span>{verifyError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-4 space-y-1">
+                    <label
+                      htmlFor="verify-super-username"
+                      className="block text-[11px] font-bold text-amber-950"
+                    >
+                      Username Superuser
+                    </label>
+                    <input
+                      ref={verifyInputRef}
+                      id="verify-super-username"
+                      type="text"
+                      value={verifyUsername}
+                      onChange={(e) => setVerifyUsername(e.target.value)}
+                      disabled={isVerifyingSuperuser}
+                      placeholder="Masukkan username Superuser..."
+                      className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                    />
+                  </div>
+                  <div className="sm:col-span-5 space-y-1">
+                    <label
+                      htmlFor="verify-super-password"
+                      className="block text-[11px] font-bold text-amber-950"
+                    >
+                      Password Superuser
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="verify-super-password"
+                        type={showVerifyPass ? "text" : "password"}
+                        value={verifyPassword}
+                        onChange={(e) => setVerifyPassword(e.target.value)}
+                        disabled={isVerifyingSuperuser}
+                        placeholder="Masukkan password Superuser..."
+                        className="w-full rounded-xl border border-amber-300 bg-white pl-3 pr-9 py-2 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowVerifyPass((p) => !p)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                        aria-label={showVerifyPass ? "Sembunyikan password" : "Lihat password"}
+                      >
+                        {showVerifyPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={isVerifyingSuperuser}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 border-b-[3px] border-amber-800 px-3.5 py-2 text-xs sm:text-sm font-bold text-white transition-all disabled:opacity-50"
+                    >
+                      <KeyRound size={14} />
+                      <span>{isVerifyingSuperuser ? "Memeriksa..." : "Buka Superuser"}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
             {activeSuperuserCount === 0 && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-center gap-2">
                 <Crown size={15} className="text-amber-600 shrink-0" />
@@ -764,6 +922,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                 {filteredAccounts.map((acc) => {
                   const isCurrent = currentUser?.id === acc.id;
                   const isSuper = acc.role === "superuser";
+                  const superuserLocked = isSuper && !isSuperuser;
                   const isLastActiveSuperuserWhenEnabled =
                     authConfig.enabled &&
                     acc.isActive &&
@@ -772,7 +931,9 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                   const isLastActiveWhenEnabled =
                     authConfig.enabled && acc.isActive && activeAccountCount <= 1;
                   const cannotDelete =
-                    isLastActiveWhenEnabled || isLastActiveSuperuserWhenEnabled;
+                    isLastActiveWhenEnabled ||
+                    isLastActiveSuperuserWhenEnabled ||
+                    superuserLocked;
 
                   return (
                     <div
@@ -848,24 +1009,52 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                       <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-slate-200/80">
                         <button
                           type="button"
+                          disabled={superuserLocked}
                           onClick={() => openEditModal(acc)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition-colors"
+                          title={
+                            superuserLocked
+                              ? "Akun Superuser hanya dapat diedit oleh akun Superuser"
+                              : isSuper
+                              ? "Edit akun Superuser"
+                              : isSuperuser
+                              ? "Edit profil & hak akses"
+                              : "Edit profil akun (hak akses dikunci untuk non-Superuser)"
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-100"
                         >
-                          {isSuper ? <Pencil size={13} /> : <Sliders size={13} />}
-                          <span>{isSuper ? "Edit Akun" : "Edit & Hak Akses"}</span>
+                          {superuserLocked ? (
+                            <Lock size={13} className="text-amber-600" />
+                          ) : isSuper ? (
+                            <Pencil size={13} />
+                          ) : isSuperuser ? (
+                            <Sliders size={13} />
+                          ) : (
+                            <Pencil size={13} />
+                          )}
+                          <span>
+                            {superuserLocked
+                              ? "Khusus Superuser"
+                              : isSuper
+                              ? "Edit Akun"
+                              : isSuperuser
+                              ? "Edit & Hak Akses"
+                              : "Edit Akun"}
+                          </span>
                         </button>
                         <button
                           type="button"
                           disabled={cannotDelete}
                           title={
-                            cannotDelete
+                            superuserLocked
+                              ? "Akun Superuser hanya dapat dihapus oleh akun Superuser"
+                              : cannotDelete
                               ? "Nonaktifkan fitur login atau pastikan ada akun Superuser aktif lain sebelum menghapus"
                               : `Hapus akun ${acc.username}`
                           }
-                          onClick={() => setPendingDelete(acc)}
+                          onClick={() => !cannotDelete && setPendingDelete(acc)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <Trash2 size={13} />
+                          {superuserLocked ? <Lock size={13} /> : <Trash2 size={13} />}
                           <span>Hapus</span>
                         </button>
                       </div>
@@ -926,37 +1115,58 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
               )}
 
               {/* Role Selector */}
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-800">
-                  Tipe / Peran Akun <span className="text-rose-500">*</span>
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isSubmittingAccount}
-                    onClick={() => {
-                      setFormRole("superuser");
-                      setFormPermissions([...ALL_APP_FEATURE_KEYS]);
-                    }}
-                    className={`p-3.5 rounded-xl border text-left transition-all ${
-                      formRole === "superuser"
-                        ? "border-amber-400 bg-amber-50 ring-2 ring-amber-400/30"
-                        : "border-slate-200 bg-white hover:border-slate-300"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-                      <Crown
-                        size={15}
-                        className={
-                          formRole === "superuser" ? "text-amber-600" : "text-slate-400"
+              {(() => {
+                const canAssignSuperuser =
+                  isSuperuser ||
+                  (modalState.mode === "add" && totalSuperuserCount === 0);
+                return (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-800">
+                      Tipe / Peran Akun <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isSubmittingAccount || !canAssignSuperuser}
+                        onClick={() => {
+                          if (!canAssignSuperuser) return;
+                          setFormRole("superuser");
+                          setFormPermissions([...ALL_APP_FEATURE_KEYS]);
+                        }}
+                        title={
+                          !canAssignSuperuser
+                            ? "Hanya akun Superuser yang dapat menambahkan atau menetapkan peran Superuser"
+                            : undefined
                         }
-                      />
-                      <span>Superuser (Full Akses)</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                      Akses penuh seluruh fitur, atur hak akses akun lain, dan akses eksklusif ke Log Aktivitas.
-                    </p>
-                  </button>
+                        className={`p-3.5 rounded-xl border text-left transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
+                          formRole === "superuser"
+                            ? "border-amber-400 bg-amber-50 ring-2 ring-amber-400/30"
+                            : "border-slate-200 bg-white hover:border-slate-300"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-slate-900">
+                          <span className="flex items-center gap-2">
+                            <Crown
+                              size={15}
+                              className={
+                                formRole === "superuser" ? "text-amber-600" : "text-slate-400"
+                              }
+                            />
+                            <span>Superuser (Full Akses)</span>
+                          </span>
+                          {!canAssignSuperuser && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                              <Lock size={10} />
+                              Khusus Superuser
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-1 leading-snug">
+                          {canAssignSuperuser
+                            ? "Akses penuh seluruh fitur, atur hak akses akun lain, dan akses eksklusif ke Log Aktivitas."
+                            : "Hanya akun Superuser yang terverifikasi yang dapat menambahkan atau menetapkan peran Superuser."}
+                        </p>
+                      </button>
 
                   <button
                     type="button"
@@ -981,8 +1191,10 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                       Izin modul & sub-fitur dapat dipilih secara spesifik dan tidak dapat melihat Log Aktivitas.
                     </p>
                   </button>
-                </div>
-              </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div className="space-y-1.5">
@@ -1125,53 +1337,81 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
 
               {/* Per-account Permission Matrix (shown for standard users) */}
               {formRole === "user" && (
-                <div className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3">
+                <div
+                  className={`rounded-2xl border p-4 space-y-3 ${
+                    isSuperuser
+                      ? "border-blue-200 bg-blue-50/40"
+                      : "border-amber-200 bg-amber-50/40"
+                  }`}
+                >
+                  {!isSuperuser && (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-100/70 px-3.5 py-2.5 text-xs text-amber-950">
+                      <Lock size={15} className="text-amber-700 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold">Edit Hak Akses Terkunci: </span>
+                        <span>
+                          Edit hak akses hanya dapat dilakukan oleh akun Superuser. Masuk atau verifikasi akun Superuser terlebih dahulu untuk mengubah daftar hak akses.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h5 className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                        <Sliders size={14} className="text-blue-600" />
+                        {isSuperuser ? (
+                          <Sliders size={14} className="text-blue-600" />
+                        ) : (
+                          <Lock size={14} className="text-amber-600" />
+                        )}
                         <span>
-                          Atur Hak Akses Fitur ({formPermissions.length} /{" "}
-                          {ALL_APP_FEATURE_KEYS.length} diizinkan)
+                          {isSuperuser ? "Atur Hak Akses Fitur" : "Hak Akses Fitur (Hanya Baca)"} (
+                          {formPermissions.length} / {ALL_APP_FEATURE_KEYS.length} diizinkan)
                         </span>
                       </h5>
                       <p className="text-[11px] text-slate-500">
-                        Centang modul dan aksi yang boleh digunakan oleh akun ini.
+                        {isSuperuser
+                          ? "Centang modul dan aksi yang boleh digunakan oleh akun ini."
+                          : "Pengaturan izin fitur tidak dapat diubah tanpa verifikasi Superuser."}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] font-bold">
-                      <button
-                        type="button"
-                        onClick={() => setFormPermissions([...ALL_APP_FEATURE_KEYS])}
-                        className="text-blue-700 hover:underline"
-                      >
-                        Izinkan Semua
-                      </button>
-                      <span className="text-slate-300">·</span>
-                      <button
-                        type="button"
-                        onClick={() => setFormPermissions([])}
-                        className="text-slate-500 hover:underline"
-                      >
-                        Kosongkan
-                      </button>
-                    </div>
+                    {isSuperuser && (
+                      <div className="flex items-center gap-2 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setFormPermissions([...ALL_APP_FEATURE_KEYS])}
+                          className="text-blue-700 hover:underline"
+                        >
+                          Izinkan Semua
+                        </button>
+                        <span className="text-slate-300">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setFormPermissions([])}
+                          className="text-slate-500 hover:underline"
+                        >
+                          Kosongkan
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Quick Presets */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {ACCOUNT_PERMISSION_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        title={preset.description}
-                        onClick={() => setFormPermissions([...preset.permissions])}
-                        className="px-2.5 py-1 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-[11px] font-bold text-slate-700 transition-colors"
-                      >
-                        Preset: {preset.label}
-                      </button>
-                    ))}
-                  </div>
+                  {isSuperuser && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {ACCOUNT_PERMISSION_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          title={preset.description}
+                          onClick={() => setFormPermissions([...preset.permissions])}
+                          className="px-2.5 py-1 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-[11px] font-bold text-slate-700 transition-colors"
+                        >
+                          Preset: {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="relative">
                     <Search
@@ -1217,13 +1457,15 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                             <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">
                               {category} ({allowedInCat}/{allCatKeys.length})
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => togglePermissionCategory(category)}
-                              className="text-[10px] font-bold px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
-                            >
-                              {allAllowed ? "Cabut Kategori" : "Izinkan Kategori"}
-                            </button>
+                            {isSuperuser && (
+                              <button
+                                type="button"
+                                onClick={() => togglePermissionCategory(category)}
+                                className="text-[10px] font-bold px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                              >
+                                {allAllowed ? "Cabut Kategori" : "Izinkan Kategori"}
+                              </button>
+                            )}
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1232,7 +1474,9 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                               return (
                                 <label
                                   key={feat.key}
-                                  className={`flex items-start gap-2 p-2 rounded-xl border cursor-pointer transition-colors ${
+                                  className={`flex items-start gap-2 p-2 rounded-xl border transition-colors ${
+                                    isSuperuser ? "cursor-pointer" : "cursor-not-allowed opacity-80"
+                                  } ${
                                     allowed
                                       ? "bg-emerald-50/70 border-emerald-200 text-slate-900"
                                       : "bg-slate-50/50 border-slate-200 text-slate-500"
@@ -1241,8 +1485,9 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                                   <input
                                     type="checkbox"
                                     checked={allowed}
+                                    disabled={!isSuperuser}
                                     onChange={() => togglePermissionKey(feat.key)}
-                                    className="mt-0.5 rounded accent-emerald-600"
+                                    className="mt-0.5 rounded accent-emerald-600 disabled:cursor-not-allowed"
                                   />
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1 flex-wrap">

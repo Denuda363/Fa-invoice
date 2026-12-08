@@ -210,6 +210,7 @@ interface AuthContextValue {
   accounts: AppLoginAccount[];
   activeAccountCount: number;
   activeSuperuserCount: number;
+  totalSuperuserCount: number;
   isAuthLoading: boolean;
   isLoginRequired: boolean;
   isAuthenticated: boolean;
@@ -222,6 +223,10 @@ interface AuthContextValue {
   closePermissionDeniedModal: () => void;
   hasPermission: (feature: AppFeatureKey) => boolean;
   login: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }>;
+  verifySuperuserSession: (
     username: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }>;
@@ -365,6 +370,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => activeAccounts.filter((acc) => acc.role === "superuser").length,
     [activeAccounts]
   );
+  const totalSuperuserCount = useMemo(
+    () => accounts.filter((acc) => acc.role === "superuser").length,
+    [accounts]
+  );
 
   const isLoginRequired = useMemo(() => {
     return Boolean(authConfig.enabled && activeAccountCount > 0);
@@ -373,18 +382,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const shouldShowLoginScreen = isLoginRequired && !isAuthenticated;
 
   const isSuperuser = Boolean(
-    isLoginRequired && isAuthenticated && currentUser?.role === "superuser"
+    isAuthenticated &&
+      currentUser?.role === "superuser" &&
+      accounts.some(
+        (acc) => acc.id === currentUser.id && acc.isActive && acc.role === "superuser"
+      )
   );
 
   const canManageAccounts = Boolean(!isLoginRequired || isSuperuser);
 
   useEffect(() => {
-    if (isLoginRequired && isAuthenticated && currentUser) {
+    if (isAuthenticated && currentUser) {
       setCurrentActivityActor(currentUser);
     } else {
       setCurrentActivityActor(null);
     }
-  }, [isLoginRequired, isAuthenticated, currentUser]);
+  }, [isAuthenticated, currentUser]);
 
   // Ensure server-signed workspace Bearer token is available when login gate is disabled
   useEffect(() => {
@@ -592,6 +605,118 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { ok: true };
   };
 
+  const verifySuperuserSession = async (
+    username: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }> => {
+    const now = Date.now();
+    if (cooldownUntilRef.current > now) {
+      const secs = Math.ceil((cooldownUntilRef.current - now) / 1000);
+      return {
+        ok: false,
+        cooldownSeconds: secs,
+        error: `Terlalu banyak percobaan verifikasi gagal. Coba lagi dalam ${secs} detik.`,
+      };
+    }
+
+    const cleanUser = username.trim();
+    if (!cleanUser || !password) {
+      return { ok: false, error: "Username dan password akun Superuser wajib diisi." };
+    }
+
+    const cfg = authConfigRef.current;
+    const matched = cfg.accounts.find(
+      (acc) => acc.username.trim().toLowerCase() === cleanUser.toLowerCase()
+    );
+    const passwordMatches = matched
+      ? await verifyAppLoginPassword(password, matched.passwordSalt, matched.passwordHash)
+      : false;
+
+    if (!matched || !passwordMatches) {
+      failedAttemptsRef.current += 1;
+      void logActivity({
+        category: "AUTH",
+        action: "SUPERUSER_VERIFY_FAILED",
+        title: "Verifikasi Superuser Gagal",
+        description: `Percobaan verifikasi mode Superuser untuk "${cleanUser}" gagal (kredensial tidak sesuai).`,
+        actorOverride: {
+          username: cleanUser.slice(0, 80),
+          displayName: "",
+          role: "guest",
+        },
+      });
+      if (failedAttemptsRef.current >= MAX_LOGIN_ATTEMPTS) {
+        cooldownUntilRef.current = Date.now() + LOGIN_COOLDOWN_MS;
+        failedAttemptsRef.current = 0;
+        const lockSecs = Math.ceil(LOGIN_COOLDOWN_MS / 1000);
+        return {
+          ok: false,
+          cooldownSeconds: lockSecs,
+          error: "Percobaan gagal berulang. Tunggu 30 detik sebelum mencoba lagi.",
+        };
+      }
+      return { ok: false, error: "Username atau password tidak sesuai." };
+    }
+
+    if (matched.role !== "superuser") {
+      void logActivity({
+        category: "AUTH",
+        action: "SUPERUSER_VERIFY_DENIED",
+        title: "Verifikasi Superuser Ditolak",
+        description: `Akun "${matched.username}" bertipe Pengguna Standar mencoba membuka hak akses Superuser.`,
+        targetId: matched.id,
+        actorOverride: {
+          username: matched.username,
+          displayName: matched.displayName,
+          role: matched.role,
+        },
+      });
+      return {
+        ok: false,
+        error: `Akun "${matched.username}" bertipe Pengguna Standar. Masuk menggunakan akun Superuser.`,
+      };
+    }
+
+    if (!matched.isActive) {
+      return {
+        ok: false,
+        error: "Akun Superuser ini sedang dinonaktifkan.",
+      };
+    }
+
+    failedAttemptsRef.current = 0;
+    cooldownUntilRef.current = 0;
+
+    await requestLoginSessionToken(matched.username, password);
+
+    const signedInUser: AuthenticatedAppUser = {
+      id: matched.id,
+      username: matched.username,
+      displayName: matched.displayName,
+      roleLabel: matched.roleLabel,
+      role: matched.role,
+      permissions: matched.permissions,
+    };
+    setCurrentUser(signedInUser);
+    setCurrentActivityActor(signedInUser);
+    setIsAuthenticated(true);
+
+    void logActivity({
+      category: "AUTH",
+      action: "SUPERUSER_VERIFIED",
+      title: "Verifikasi Sesi Superuser Berhasil",
+      description: `Sesi Superuser "${matched.username}" dibuka untuk pengelolaan akun Superuser & hak akses.`,
+      targetId: matched.id,
+      actorOverride: {
+        username: matched.username,
+        displayName: matched.displayName,
+        role: matched.role,
+      },
+    });
+
+    return { ok: true };
+  };
+
   const logout = () => {
     if (currentUser) {
       void logActivity({
@@ -646,24 +771,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     await persistAuthConfig(nextEnabled, current.accounts);
 
-    if (nextEnabled) {
-      setIsAuthenticated(true);
-      const preferred =
-        currentActive.find((a) => a.role === "superuser") || currentActive[0];
-      if (!currentUser && preferred) {
-        const nextUser: AuthenticatedAppUser = {
-          id: preferred.id,
-          username: preferred.username,
-          displayName: preferred.displayName,
-          roleLabel: preferred.roleLabel,
-          role: preferred.role,
-          permissions: preferred.permissions,
-        };
-        setCurrentUser(nextUser);
-        setCurrentActivityActor(nextUser);
-      }
-    }
-
     void logActivity({
       category: "ACCOUNT",
       action: "LOGIN_GATE_TOGGLED",
@@ -694,7 +801,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const roleLabel = (input.roleLabel || "").trim().slice(0, 60);
     const role: AppAccountRole =
       input.role === "superuser" || input.role === "user" ? input.role : "user";
-    const permissions = sanitizePermissions(input.permissions, role);
+    const hasExistingSuperuser = current.accounts.some((acc) => acc.role === "superuser");
+
+    if (role === "superuser" && !isSuperuser && hasExistingSuperuser) {
+      throw new Error(
+        "Akun Superuser hanya dapat ditambahkan oleh akun Superuser yang sudah terverifikasi."
+      );
+    }
+
+    const sanitizedRequestedPerms = sanitizePermissions(input.permissions, role);
+    if (
+      role === "user" &&
+      !isSuperuser &&
+      input.permissions !== undefined &&
+      sanitizedRequestedPerms.length !== ALL_APP_FEATURE_KEYS.length
+    ) {
+      throw new Error("Edit hak akses hanya dapat dilakukan oleh akun Superuser.");
+    }
+
+    const permissions =
+      role === "superuser" || !isSuperuser
+        ? [...ALL_APP_FEATURE_KEYS]
+        : sanitizedRequestedPerms;
 
     if (cleanUsername.length < 2) {
       throw new Error("Username minimal 2 karakter.");
@@ -734,6 +862,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextAccounts = [...current.accounts, newAccount];
     await persistAuthConfig(current.enabled, nextAccounts);
 
+    // When bootstrapping the very first active Superuser, auto-verify this creator's session
+    if (!hasExistingSuperuser && newAccount.role === "superuser" && newAccount.isActive) {
+      await requestLoginSessionToken(newAccount.username, cleanPassword);
+      const bootstrapUser: AuthenticatedAppUser = {
+        id: newAccount.id,
+        username: newAccount.username,
+        displayName: newAccount.displayName,
+        roleLabel: newAccount.roleLabel,
+        role: newAccount.role,
+        permissions: newAccount.permissions,
+      };
+      setCurrentUser(bootstrapUser);
+      setCurrentActivityActor(bootstrapUser);
+      setIsAuthenticated(true);
+    }
+
     void logActivity({
       category: "ACCOUNT",
       action: "ACCOUNT_CREATED",
@@ -765,16 +909,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error("Akun login yang dipilih tidak ditemukan.");
     }
 
+    if (existing.role === "superuser" && !isSuperuser) {
+      void logActivity({
+        category: "ACCOUNT",
+        action: "ACCOUNT_UPDATE_DENIED",
+        title: "Akses Edit Akun Superuser Ditolak",
+        description: `Percobaan mengedit akun Superuser "${existing.username}" ditolak karena belum masuk sebagai akun Superuser.`,
+        targetId: existing.id,
+      });
+      throw new Error("Akun Superuser hanya dapat diedit oleh akun Superuser.");
+    }
+
     const cleanUsername = input.username.trim().slice(0, 80);
     const trimmedPassword = (input.newPassword || "").trim();
     const displayName = (input.displayName ?? existing.displayName).trim().slice(0, 100);
     const roleLabel = (input.roleLabel ?? existing.roleLabel).trim().slice(0, 60);
     const nextRole: AppAccountRole =
       input.role === "superuser" || input.role === "user" ? input.role : existing.role;
-    const nextPermissions = sanitizePermissions(
+
+    if (nextRole === "superuser" && existing.role !== "superuser" && !isSuperuser) {
+      throw new Error(
+        "Hanya akun Superuser yang dapat mengubah peran akun menjadi Superuser."
+      );
+    }
+
+    const existingSorted = [...existing.permissions].sort();
+    const requestedPerms = sanitizePermissions(
       input.permissions ?? existing.permissions,
       nextRole
     );
+    const requestedSorted = [...requestedPerms].sort();
+    const permissionsChanged =
+      existingSorted.length !== requestedSorted.length ||
+      existingSorted.some((k, idx) => k !== requestedSorted[idx]);
+
+    if (!isSuperuser && permissionsChanged) {
+      void logActivity({
+        category: "ACCOUNT",
+        action: "ACCOUNT_PERMISSION_DENIED",
+        title: "Edit Hak Akses Ditolak",
+        description: `Percobaan mengubah hak akses akun "${existing.username}" ditolak karena hanya boleh dilakukan oleh akun Superuser.`,
+        targetId: existing.id,
+      });
+      throw new Error("Edit hak akses hanya dapat dilakukan oleh akun Superuser.");
+    }
+
+    const nextPermissions =
+      nextRole === "superuser"
+        ? [...ALL_APP_FEATURE_KEYS]
+        : isSuperuser
+        ? requestedPerms
+        : [...existing.permissions];
     const nextIsActive =
       input.isActive !== undefined ? Boolean(input.isActive) : existing.isActive;
 
@@ -857,16 +1042,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await persistAuthConfig(current.enabled, nextAccounts);
 
     if (currentUser?.id === accountId) {
-      const updatedSessionUser: AuthenticatedAppUser = {
-        id: updatedAccount.id,
-        username: updatedAccount.username,
-        displayName: updatedAccount.displayName,
-        roleLabel: updatedAccount.roleLabel,
-        role: updatedAccount.role,
-        permissions: updatedAccount.permissions,
-      };
-      setCurrentUser(updatedSessionUser);
-      setCurrentActivityActor(updatedSessionUser);
+      if (!updatedAccount.isActive) {
+        setAppSessionToken(null);
+        setIsAuthenticated(false);
+        setCurrentUser(null);
+        setCurrentActivityActor(null);
+      } else {
+        const updatedSessionUser: AuthenticatedAppUser = {
+          id: updatedAccount.id,
+          username: updatedAccount.username,
+          displayName: updatedAccount.displayName,
+          roleLabel: updatedAccount.roleLabel,
+          role: updatedAccount.role,
+          permissions: updatedAccount.permissions,
+        };
+        setCurrentUser(updatedSessionUser);
+        setCurrentActivityActor(updatedSessionUser);
+      }
     }
 
     const changeNotes: string[] = [];
@@ -875,7 +1067,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         `Peran diubah ke ${nextRole === "superuser" ? "Superuser" : "Pengguna Standar"}`
       );
     }
-    if (nextRole === "user") {
+    if (nextRole === "user" && isSuperuser) {
       changeNotes.push(`${nextPermissions.length} hak akses fitur`);
     }
     if (trimmedPassword.length > 0) {
@@ -907,6 +1099,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const existing = current.accounts.find((acc) => acc.id === accountId);
     if (!existing) {
       throw new Error("Akun login tidak ditemukan.");
+    }
+
+    if (existing.role === "superuser" && !isSuperuser) {
+      void logActivity({
+        category: "ACCOUNT",
+        action: "ACCOUNT_DELETE_DENIED",
+        title: "Akses Hapus Akun Superuser Ditolak",
+        description: `Percobaan menghapus akun Superuser "${existing.username}" ditolak karena hanya boleh dilakukan oleh akun Superuser.`,
+        targetId: existing.id,
+      });
+      throw new Error("Akun Superuser hanya dapat dihapus oleh akun Superuser.");
     }
 
     const remainingAccounts = current.accounts.filter((acc) => acc.id !== accountId);
@@ -941,13 +1144,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     if (currentUser?.id === accountId) {
-      if (current.enabled) {
-        setIsAuthenticated(false);
-        setCurrentUser(null);
-        setCurrentActivityActor(null);
-      } else {
-        setCurrentUser(null);
-      }
+      setAppSessionToken(null);
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+      setCurrentActivityActor(null);
     }
   };
 
@@ -1007,6 +1207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         accounts,
         activeAccountCount,
         activeSuperuserCount,
+        totalSuperuserCount,
         isAuthLoading,
         isLoginRequired,
         isAuthenticated,
@@ -1019,6 +1220,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         closePermissionDeniedModal,
         hasPermission,
         login,
+        verifySuperuserSession,
         logout,
         setLoginEnabled,
         addLoginAccount,

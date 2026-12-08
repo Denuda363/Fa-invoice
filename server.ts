@@ -13,7 +13,10 @@ import {
   SUPABASE_TABLE_SPECS,
   buildSupabaseTablesSql,
 } from "./src/utils/supabaseSchemaSql.ts";
-import { DEFAULT_DEVELOPER_LICENSE_CONFIG } from "./src/utils/licensePricing.ts";
+import {
+  ALL_APP_FEATURE_KEYS,
+  DEFAULT_DEVELOPER_LICENSE_CONFIG,
+} from "./src/utils/licensePricing.ts";
 import type {
   ActivationCodeRecord,
   ActivationOrder,
@@ -2132,6 +2135,97 @@ async function startServer() {
       return;
     }
 
+    const ALL_FEATURES_SORTED = [...ALL_APP_FEATURE_KEYS].sort();
+    const normalizePermList = (perms: unknown): string[] => {
+      if (!Array.isArray(perms)) return [];
+      return Array.from(new Set(perms.map((p) => String(p)))).sort();
+    };
+    const sameStringArray = (a: string[], b: string[]): boolean =>
+      a.length === b.length && a.every((val, idx) => val === b[idx]);
+
+    const prevAccounts = Array.isArray(guard.authCfg?.accounts)
+      ? guard.authCfg!.accounts
+      : [];
+    const prevSuperusers = prevAccounts.filter((a) => a.role === "superuser");
+    const callerIsPrivileged =
+      guard.token.role === "superuser" || guard.token.role === "developer";
+
+    if (!callerIsPrivileged) {
+      for (const prevSup of prevSuperusers) {
+        const nextSup = config.accounts.find((a) => a.id === prevSup.id);
+        if (!nextSup) {
+          res.status(403).json({
+            ok: false,
+            error: "Akun Superuser hanya dapat dihapus oleh akun Superuser.",
+          });
+          return;
+        }
+        const supModified =
+          nextSup.role !== "superuser" ||
+          nextSup.username !== prevSup.username ||
+          (nextSup.displayName || "") !== (prevSup.displayName || "") ||
+          (nextSup.roleLabel || "") !== (prevSup.roleLabel || "") ||
+          nextSup.passwordHash !== prevSup.passwordHash ||
+          nextSup.passwordSalt !== prevSup.passwordSalt ||
+          Boolean(nextSup.isActive) !== Boolean(prevSup.isActive);
+        if (supModified) {
+          res.status(403).json({
+            ok: false,
+            error: "Akun Superuser hanya dapat diedit oleh akun Superuser.",
+          });
+          return;
+        }
+      }
+
+      if (prevSuperusers.length > 0) {
+        const prevSupIds = new Set(prevSuperusers.map((a) => a.id));
+        const unauthorizedSuper = config.accounts.find(
+          (a) => a.role === "superuser" && !prevSupIds.has(a.id)
+        );
+        if (unauthorizedSuper) {
+          res.status(403).json({
+            ok: false,
+            error:
+              "Hanya akun Superuser yang dapat menambahkan atau menetapkan peran Superuser.",
+          });
+          return;
+        }
+      }
+
+      for (const nextAcc of config.accounts) {
+        const prevAcc = prevAccounts.find((a) => a.id === nextAcc.id);
+        const nextPerms =
+          nextAcc.role === "superuser"
+            ? ALL_FEATURES_SORTED
+            : normalizePermList(nextAcc.permissions);
+        if (prevAcc) {
+          const prevPerms =
+            prevAcc.role === "superuser"
+              ? ALL_FEATURES_SORTED
+              : normalizePermList(
+                  Array.isArray(prevAcc.permissions)
+                    ? prevAcc.permissions
+                    : ALL_APP_FEATURE_KEYS
+                );
+          if (!sameStringArray(prevPerms, nextPerms)) {
+            res.status(403).json({
+              ok: false,
+              error: "Edit hak akses hanya dapat dilakukan oleh akun Superuser.",
+            });
+            return;
+          }
+        } else if (nextAcc.role !== "superuser") {
+          if (!sameStringArray(nextPerms, ALL_FEATURES_SORTED)) {
+            res.status(403).json({
+              ok: false,
+              error: "Edit hak akses hanya dapat dilakukan oleh akun Superuser.",
+            });
+            return;
+          }
+        }
+      }
+    }
+
     try {
       const { error } = await supabase.from("app_config").upsert({
         id: "appAuth",
@@ -2140,9 +2234,14 @@ async function startServer() {
       });
       if (error) throw error;
 
-      // If caller just enabled login from an authorized open workspace, upgrade token to primary superuser
+      // Only issue initial superuser token if bootstrapping the very first superuser with no prior superuser
       let upgradedToken: string | undefined;
-      if (!guard.authCfg?.enabled && config.enabled) {
+      if (
+        prevSuperusers.length === 0 &&
+        !guard.authCfg?.enabled &&
+        config.enabled &&
+        !callerIsPrivileged
+      ) {
         const primarySuper =
           config.accounts.find((a) => a.isActive && a.role === "superuser") ||
           config.accounts.find((a) => a.isActive);
