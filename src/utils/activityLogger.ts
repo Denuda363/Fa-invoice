@@ -7,7 +7,11 @@ import {
   AppAccountRole,
   AuthenticatedAppUser,
 } from "../types";
-import { apiFetch, getCurrentDatabaseProvider } from "./authSessionBridge";
+import {
+  apiFetch,
+  getCurrentDatabaseProvider,
+  getDeveloperSessionToken,
+} from "./authSessionBridge";
 
 export const ACTIVITY_LOGS_COLLECTION = "activityLogs";
 
@@ -22,6 +26,26 @@ let activeActor: ActorSnapshot = {
   displayName: "",
   role: "guest",
 };
+
+let developerActivitySuppressed = false;
+
+export function setDeveloperActivitySuppressed(suppressed: boolean): void {
+  developerActivitySuppressed = Boolean(suppressed);
+}
+
+export function isDeveloperActionCode(action?: string | null): boolean {
+  const code = (action || "").trim().toUpperCase();
+  return code.startsWith("DEV_") || code.startsWith("DEVELOPER_");
+}
+
+export function isDeveloperActivityEntry(
+  entry: Pick<ActivityLogEntry, "action" | "actorUsername"> & { actorRole?: string }
+): boolean {
+  if (isDeveloperActionCode(entry.action)) return true;
+  if ((entry.actorRole || "").trim().toLowerCase() === "developer") return true;
+  if ((entry.actorUsername || "").trim().toLowerCase() === "developer") return true;
+  return false;
+}
 
 export function setCurrentActivityActor(user: AuthenticatedAppUser | null): void {
   if (!user) {
@@ -49,6 +73,14 @@ export interface LogActivityInput {
 }
 
 export async function logActivity(input: LogActivityInput): Promise<void> {
+  // Never record any developer activity (during unlocked developer session or DEV_* action codes)
+  if (developerActivitySuppressed || getDeveloperSessionToken()) {
+    return;
+  }
+  if (isDeveloperActionCode(input.action)) {
+    return;
+  }
+
   const actorUsername =
     (input.actorOverride?.username ?? activeActor.username)
       .trim()
@@ -60,6 +92,13 @@ export async function logActivity(input: LogActivityInput): Promise<void> {
     .slice(0, 100);
   const actorRole: AppAccountRole | "guest" =
     input.actorOverride?.role ?? activeActor.role;
+
+  if (
+    actorUsername.toLowerCase() === "developer" ||
+    (actorRole as string).toLowerCase() === "developer"
+  ) {
+    return;
+  }
 
   const id = `log-${uuidv4().replace(/-/g, "").slice(0, 14)}`;
   const entry: ActivityLogEntry = {

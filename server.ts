@@ -3115,7 +3115,24 @@ async function startServer() {
     }
   });
 
-  // Activity Logs (Superuser-only read/delete; open write for logging events)
+  const isDeveloperActivityLogPayload = (
+    entry?: Partial<ActivityLogEntry> | null
+  ): boolean => {
+    if (!entry) return false;
+    const action = String(entry.action || "").trim().toUpperCase();
+    const actorUsername = String(entry.actorUsername || "").trim().toLowerCase();
+    const actorRole = String((entry as { actorRole?: unknown }).actorRole || "")
+      .trim()
+      .toLowerCase();
+    return (
+      action.startsWith("DEV_") ||
+      action.startsWith("DEVELOPER_") ||
+      actorRole === "developer" ||
+      actorUsername === "developer"
+    );
+  };
+
+  // Activity Logs (Superuser-only read/delete; open write for non-developer logging events)
   app.get("/api/supabase/activity-logs", async (req: Request, res: Response) => {
     const guard = await requireSuperuserOrWorkspace(req, res);
     if (!guard.ok) return;
@@ -3137,7 +3154,9 @@ async function startServer() {
         .limit(limitCount);
       if (error) throw error;
 
-      const logs = (data || []).map((r) => mapLogRowToEntry(r as Record<string, unknown>));
+      const logs = (data || [])
+        .map((r) => mapLogRowToEntry(r as Record<string, unknown>))
+        .filter((entry) => !isDeveloperActivityLogPayload(entry));
       res.json({ logs });
     } catch (err) {
       console.error("GET /api/supabase/activity-logs error:", err);
@@ -3146,15 +3165,21 @@ async function startServer() {
   });
 
   app.post("/api/supabase/activity-logs", async (req: Request, res: Response) => {
-    const supabase = getSupabaseAdmin();
-    if (!supabase) {
-      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
-      return;
-    }
-
+    const token = verifySessionToken(req);
     const entry = req.body as ActivityLogEntry;
     if (!entry || !entry.id || !entry.title || !entry.actorUsername) {
       res.status(400).json({ ok: false, error: "Format entri log aktivitas tidak valid." });
+      return;
+    }
+
+    if (token?.role === "developer" || isDeveloperActivityLogPayload(entry)) {
+      res.json({ ok: true, skipped: true });
+      return;
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
       return;
     }
 

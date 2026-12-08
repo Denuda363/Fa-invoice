@@ -51,7 +51,7 @@ import {
   formatRemainingValidity,
   RemainingValidityInfo,
 } from "../utils/licensePricing";
-import { logActivity } from "../utils/activityLogger";
+import { logActivity, setDeveloperActivitySuppressed } from "../utils/activityLogger";
 import { useDatabase } from "./DatabaseContext";
 
 const LICENSE_CACHE_KEY = "af_faktur_license_config_v1";
@@ -285,6 +285,13 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   configRef.current = config;
   const activeProviderRef = useRef(activeProvider);
   activeProviderRef.current = activeProvider;
+
+  useEffect(() => {
+    setDeveloperActivitySuppressed(isDeveloperUnlocked);
+    return () => {
+      setDeveloperActivitySuppressed(false);
+    };
+  }, [isDeveloperUnlocked]);
 
   const markCodeUsedLocal = (normalizedCode: string) => {
     if (!normalizedCode) return;
@@ -665,17 +672,12 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const lockDeveloperSession = () => {
+    setDeveloperActivitySuppressed(false);
     setDeveloperSessionToken(null);
     setIsDeveloperConsoleOpen(false);
     setIsDeveloperUnlocked(false);
     setActivationCodes([]);
     setActivationOrders([]);
-    void logActivity({
-      category: "AUTH",
-      action: "DEV_MODE_LOCKED",
-      title: "Sesi Mode Developer Dikunci",
-      description: "Pengguna mengunci kembali konsol Mode Developer.",
-    });
   };
 
   const verifyAndUnlockDeveloper = async (
@@ -684,12 +686,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentNow = Date.now();
     if (pinCooldownUntilRef.current > currentNow) {
       const secs = Math.ceil((pinCooldownUntilRef.current - currentNow) / 1000);
-      void logActivity({
-        category: "AUTH",
-        action: "DEV_MODE_UNLOCK_FAILED",
-        title: "Akses Mode Developer Ditolak (Cooldown)",
-        description: `Percobaan memasukkan PIN Developer saat cooldown aktif (sisa ${secs} detik).`,
-      });
       return {
         ok: false,
         cooldownSeconds: secs,
@@ -705,12 +701,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const valid = await verifyDeveloperPin(cleanPin, configRef.current.customPinHash);
     if (!valid) {
       failedPinAttemptsRef.current += 1;
-      void logActivity({
-        category: "AUTH",
-        action: "DEV_MODE_UNLOCK_FAILED",
-        title: "PIN Developer Salah",
-        description: `Percobaan membuka Mode Developer gagal (percobaan ke-${failedPinAttemptsRef.current}/${MAX_PIN_ATTEMPTS}).`,
-      });
       if (failedPinAttemptsRef.current >= MAX_PIN_ATTEMPTS) {
         pinCooldownUntilRef.current = Date.now() + PIN_COOLDOWN_MS;
         failedPinAttemptsRef.current = 0;
@@ -726,18 +716,13 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
     }
 
+    setDeveloperActivitySuppressed(true);
     await requestDeveloperSessionToken(cleanPin);
     failedPinAttemptsRef.current = 0;
     pinCooldownUntilRef.current = 0;
     setIsDeveloperUnlocked(true);
     setIsPinModalOpen(false);
     setIsDeveloperConsoleOpen(true);
-    void logActivity({
-      category: "AUTH",
-      action: "DEV_MODE_UNLOCKED",
-      title: "Mode Developer Dibuka",
-      description: "Verifikasi PIN Developer berhasil dan konsol pengembang dibuka.",
-    });
     return { ok: true };
   };
 
@@ -1213,19 +1198,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       lockedFeatures: lockMode === "partial" ? lockedFeatures : [],
       lockMessage: lockMessage.trim() || DEFAULT_DEVELOPER_LICENSE_CONFIG.lockMessage,
     });
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_LOCK_SETTINGS_UPDATED",
-      title: `Pengaturan Kunci Fitur Developer (${lockMode.toUpperCase()})`,
-      description: `Mode kunci: ${lockMode} | Fitur terkunci (${
-        lockMode === "partial" ? lockedFeatures.length : lockMode === "all" ? "semua" : 0
-      }): ${
-        lockMode === "partial" && lockedFeatures.length > 0
-          ? lockedFeatures.slice(0, 12).join(", ") +
-            (lockedFeatures.length > 12 ? ` (+${lockedFeatures.length - 12} lagi)` : "")
-          : "-"
-      }.`,
-    });
   };
 
   const setManualLicenseValidity = async (params: {
@@ -1312,14 +1284,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       licenseStatus: nextStatus,
     });
     setNowMs(Date.now());
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_VALIDITY_UPDATED",
-      title: `Masa Aktif Lisensi Diubah (${nextStatus.planLabel})`,
-      description: `Mode: ${params.mode} | Berlaku s/d: ${
-        nextStatus.isLifetime ? "Permanen" : nextStatus.expiresAt || "Berakhir"
-      }.`,
-    });
   };
 
   const cancelActiveLicense = async (customMessage?: string) => {
@@ -1347,12 +1311,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAt: nowIso,
     });
     setNowMs(Date.now());
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_LICENSE_REVOKED",
-      title: "Aktivasi Aplikasi Dibatalkan oleh Developer",
-      description: `Aplikasi dikunci penuh (lockMode: all). Pesan: ${revokeMsg.slice(0, 200)}`,
-    });
   };
 
   const createActivationCodes = async (
@@ -1417,31 +1375,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error(json.error || "Gagal membuat kode aktivasi di Supabase.");
       }
       setActivationCodes((prev) => [...created, ...prev]);
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_CODES_CREATED",
-        title: `Buat ${created.length} Kode Aktivasi Baru`,
-        description: `Paket: ${created[0]?.planName || "-"} (${durLabel}) | Kode: ${created
-          .slice(0, 3)
-          .map((c) => c.code)
-          .join(", ")}${created.length > 3 ? ` (+${created.length - 3} lainnya)` : ""}.`,
-        targetId: created[0]?.code || "",
-      });
       return created;
     }
 
     try {
       await batch.commit();
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_CODES_CREATED",
-        title: `Buat ${created.length} Kode Aktivasi Baru`,
-        description: `Paket: ${created[0]?.planName || "-"} (${durLabel}) | Kode: ${created
-          .slice(0, 3)
-          .map((c) => c.code)
-          .join(", ")}${created.length > 3 ? ` (+${created.length - 3} lainnya)` : ""}.`,
-        targetId: created[0]?.code || "",
-      });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, ACTIVATION_CODES_COLLECTION);
     }
@@ -1471,25 +1409,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setActivationCodes((prev) =>
         prev.map((c) => (c.id === codeId ? { ...c, status } : c))
       );
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_CODE_STATUS_UPDATED",
-        title: `Status Kode ${codeId} Diubah ke ${status}`,
-        description: `Kode aktivasi ${codeId} diubah statusnya menjadi ${status}.`,
-        targetId: codeId,
-      });
       return;
     }
 
     try {
       await updateDoc(doc(db, ACTIVATION_CODES_COLLECTION, codeId), { status });
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_CODE_STATUS_UPDATED",
-        title: `Status Kode ${codeId} Diubah ke ${status}`,
-        description: `Kode aktivasi ${codeId} diubah statusnya menjadi ${status}.`,
-        targetId: codeId,
-      });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${ACTIVATION_CODES_COLLECTION}/${codeId}`);
     }
@@ -1508,25 +1432,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error(json.error || "Gagal menghapus kode dari Supabase.");
       }
       setActivationCodes((prev) => prev.filter((c) => c.id !== codeId));
-      void logActivity({
-        category: "DATA",
-        action: "DEV_CODE_DELETED",
-        title: `Hapus Kode Aktivasi (${codeId})`,
-        description: `Developer menghapus kode aktivasi ${codeId}.`,
-        targetId: codeId,
-      });
       return;
     }
 
     try {
       await deleteDoc(doc(db, ACTIVATION_CODES_COLLECTION, codeId));
-      void logActivity({
-        category: "DATA",
-        action: "DEV_CODE_DELETED",
-        title: `Hapus Kode Aktivasi (${codeId})`,
-        description: `Developer menghapus kode aktivasi ${codeId}.`,
-        targetId: codeId,
-      });
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${ACTIVATION_CODES_COLLECTION}/${codeId}`);
     }
@@ -1538,13 +1448,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await persistConfig({
       ...configRef.current,
       pricingPlans: sliced,
-    });
-    const activeCount = sliced.filter((p) => p.isActive).length;
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_PRICING_UPDATED",
-      title: `Daftar Paket Harga Lisensi Diperbarui (${sliced.length} Paket)`,
-      description: `Menyimpan ${sliced.length} paket harga (${activeCount} aktif).`,
     });
   };
 
@@ -1561,14 +1464,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         note: promo.note.trim().slice(0, 300),
       },
     });
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_PROMO_UPDATED",
-      title: `Pengaturan Promo Global ${promo.active ? "Diaktifkan" : "Dinonaktifkan"}`,
-      description: `Promo "${promo.title.trim() || "-"}" | Diskon ${promo.discountPercent || 0}% | S/d ${
-        promo.endDate || "-"
-      }.`,
-    });
   };
 
   const saveDeveloperContact = async (contact: DeveloperContactConfig) => {
@@ -1582,14 +1477,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         paymentNote: contact.paymentNote.trim().slice(0, 400),
       },
     });
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_CONTACT_UPDATED",
-      title: "Kontak & Info Pembayaran Developer Diperbarui",
-      description: `Nama: ${contact.displayName.trim() || "Denuda"} | WA: ${
-        contact.whatsapp.trim() || "-"
-      } | Email: ${contact.email.trim() || "-"}.`,
-    });
   };
 
   const saveAutoFulfillSetting = async (enabled: boolean) => {
@@ -1597,14 +1484,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await persistConfig({
       ...configRef.current,
       autoFulfillOrders: Boolean(enabled),
-    });
-    void logActivity({
-      category: "SETTINGS",
-      action: "DEV_AUTO_FULFILL_UPDATED",
-      title: `Auto-Terbit Kode Aktivasi ${enabled ? "Diaktifkan" : "Dinonaktifkan"}`,
-      description: enabled
-        ? "Pesanan paket baru akan langsung menerbitkan kode aktivasi otomatis."
-        : "Pesanan paket berbayar membutuhkan verifikasi manual Developer.",
     });
   };
 
@@ -1632,13 +1511,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error(json.error || "Gagal menyetujui pesanan di Supabase.");
       }
       void fetchSupabaseLicenseBundle();
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_ORDER_APPROVED",
-        title: `Pesanan Aktivasi Disetujui (${orderId})`,
-        description: `Kode diterbitkan: ${json.issuedCode}. Catatan: ${adminNote?.trim() || "-"}`,
-        targetId: orderId,
-      });
       return json.issuedCode;
     }
 
@@ -1699,13 +1571,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         return code;
       });
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_ORDER_APPROVED",
-        title: `Pesanan Aktivasi Disetujui (${orderId})`,
-        description: `Kode diterbitkan: ${issuedCode}. Catatan: ${adminNote?.trim() || "-"}`,
-        targetId: orderId,
-      });
       return issuedCode;
     } catch (error) {
       if (error instanceof Error && (error.message.includes("tidak ditemukan") || error.message.includes("sudah diproses"))) {
@@ -1732,13 +1597,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error(json.error || "Gagal menolak pesanan di Supabase.");
       }
       void fetchSupabaseLicenseBundle();
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_ORDER_REJECTED",
-        title: `Pesanan Aktivasi Ditolak (${orderId})`,
-        description: `Alasan: ${adminNote?.trim() || "Bukti pembayaran belum sesuai."}`,
-        targetId: orderId,
-      });
       return;
     }
 
@@ -1749,13 +1607,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
           adminNote?.trim() || "Pesanan ditolak atau bukti pembayaran belum sesuai."
         ).slice(0, 300),
         processedAt: new Date().toISOString(),
-      });
-      void logActivity({
-        category: "SETTINGS",
-        action: "DEV_ORDER_REJECTED",
-        title: `Pesanan Aktivasi Ditolak (${orderId})`,
-        description: `Alasan: ${adminNote?.trim() || "Bukti pembayaran belum sesuai."}`,
-        targetId: orderId,
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${ACTIVATION_ORDERS_COLLECTION}/${orderId}`);
@@ -1778,25 +1629,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error(json.error || "Gagal menghapus pesanan di Supabase.");
       }
       setActivationOrders((prev) => prev.filter((o) => o.id !== orderId));
-      void logActivity({
-        category: "DATA",
-        action: "DEV_ORDER_DELETED",
-        title: `Pesanan Aktivasi Dihapus (${orderId})`,
-        description: `Developer menghapus data pesanan ${orderId}.`,
-        targetId: orderId,
-      });
       return;
     }
 
     try {
       await deleteDoc(doc(db, ACTIVATION_ORDERS_COLLECTION, orderId));
-      void logActivity({
-        category: "DATA",
-        action: "DEV_ORDER_DELETED",
-        title: `Pesanan Aktivasi Dihapus (${orderId})`,
-        description: `Developer menghapus data pesanan ${orderId}.`,
-        targetId: orderId,
-      });
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${ACTIVATION_ORDERS_COLLECTION}/${orderId}`);
     }
@@ -1808,14 +1645,6 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await persistConfig({
       ...configRef.current,
       customPinHash,
-    });
-    void logActivity({
-      category: "ACCOUNT",
-      action: "DEV_PIN_CHANGED",
-      title: customPinHash ? "PIN Mode Developer Diperbarui" : "PIN Mode Developer Direset ke Bawaan",
-      description: customPinHash
-        ? "Developer menetapkan PIN akses kustom baru."
-        : "Developer mereset PIN kembali ke konfigurasi standar.",
     });
   };
 

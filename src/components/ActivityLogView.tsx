@@ -39,6 +39,7 @@ import {
   ACTIVITY_LOGS_COLLECTION,
   formatFileSize,
   getFileTransferDirection,
+  isDeveloperActivityEntry,
   isFileTransferLog,
   logActivity,
   writeXlsxAndMeasure,
@@ -177,20 +178,25 @@ export function ActivityLogView() {
     };
   }, [isSuperuser, logLimit, activeProvider, resyncVersion]);
 
+  const visibleLogs = useMemo(
+    () => logs.filter((entry) => !isDeveloperActivityEntry(entry)),
+    [logs]
+  );
+
   const actorOptions = useMemo(() => {
     const names = new Set<string>();
-    logs.forEach((l) => {
+    visibleLogs.forEach((l) => {
       if (l.actorUsername) names.add(l.actorUsername);
     });
     return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [logs]);
+  }, [visibleLogs]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const now = Date.now();
     const todayStr = getTodayLocalISO();
 
-    return logs.filter((entry) => {
+    return visibleLogs.filter((entry) => {
       if (categoryFilter !== "ALL" && entry.category !== categoryFilter) {
         return false;
       }
@@ -227,7 +233,7 @@ export function ActivityLogView() {
         entry.targetId.toLowerCase().includes(q)
       );
     });
-  }, [logs, categoryFilter, transferFilter, actorFilter, dateFilter, searchQuery]);
+  }, [visibleLogs, categoryFilter, transferFilter, actorFilter, dateFilter, searchQuery]);
 
   const stats = useMemo(() => {
     const todayStr = getTodayLocalISO();
@@ -237,7 +243,7 @@ export function ActivityLogView() {
     let transactionCount = 0;
     let fileTransferCount = 0;
 
-    logs.forEach((l) => {
+    visibleLogs.forEach((l) => {
       const ts = new Date(l.createdAt).getTime();
       if (!Number.isNaN(ts)) {
         const localDay = new Date(ts - offsetMs).toISOString().slice(0, 10);
@@ -249,13 +255,13 @@ export function ActivityLogView() {
     });
 
     return {
-      total: logs.length,
+      total: visibleLogs.length,
       todayCount,
       authAccountCount,
       transactionCount,
       fileTransferCount,
     };
-  }, [logs]);
+  }, [visibleLogs]);
 
   if (!isSuperuser) {
     return (
@@ -444,7 +450,7 @@ export function ActivityLogView() {
             </button>
             <button
               type="button"
-              disabled={logs.length === 0}
+              disabled={visibleLogs.length === 0}
               onClick={() => setConfirmClearOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 px-3.5 py-2 text-xs font-bold text-rose-700 transition-colors disabled:opacity-50"
             >
@@ -736,7 +742,7 @@ export function ActivityLogView() {
               </button>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Seluruh {logs.length} catatan aktivitas yang tampil akan dihapus permanen dari riwayat log. Pastikan Anda sudah mengekspor ke Excel jika masih dibutuhkan.
+              Seluruh {visibleLogs.length} catatan aktivitas yang tampil akan dihapus permanen dari riwayat log. Pastikan Anda sudah mengekspor ke Excel jika masih dibutuhkan.
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
