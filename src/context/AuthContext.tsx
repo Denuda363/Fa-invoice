@@ -33,12 +33,50 @@ const MAX_LOGIN_ACCOUNTS = 50;
 
 const VALID_FEATURE_KEY_SET = new Set<string>(ALL_APP_FEATURE_KEYS);
 
+function sanitizeIdleTimeoutSeconds(rawSeconds: unknown, rawMinutes?: unknown): number {
+  const secs = Number(rawSeconds);
+  if (Number.isFinite(secs) && secs > 0) {
+    return Math.max(1, Math.min(86400, Math.round(secs)));
+  }
+  const mins = Number(rawMinutes);
+  if (Number.isFinite(mins) && mins > 0) {
+    return Math.max(60, Math.min(86400, Math.round(mins) * 60));
+  }
+  return 0;
+}
+
+function secondsToCompatMinutes(seconds: number): number {
+  const clean = sanitizeIdleTimeoutSeconds(seconds);
+  if (clean >= 60 && clean % 60 === 0) {
+    return Math.min(1440, clean / 60);
+  }
+  return 0;
+}
+
+export function formatIdleTimeoutDuration(totalSeconds: number, lowerUnit = false): string {
+  const clean = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  if (clean <= 0) return lowerUnit ? "nonaktif" : "Nonaktif";
+  const detikUnit = lowerUnit ? "detik" : "Detik";
+  const menitUnit = lowerUnit ? "menit" : "Menit";
+  if (clean < 60) {
+    return `${clean} ${detikUnit}`;
+  }
+  const mins = Math.floor(clean / 60);
+  const remSecs = clean % 60;
+  if (remSecs === 0) {
+    return `${mins} ${menitUnit}`;
+  }
+  return `${mins} ${menitUnit} ${remSecs} ${detikUnit}`;
+}
+
 export const DEFAULT_APP_AUTH_CONFIG: AppAuthConfig = {
   enabled: false,
   username: "",
   passwordHash: null,
   passwordSalt: null,
   accounts: [],
+  idleTimeoutMinutes: 0,
+  idleTimeoutSeconds: 0,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -175,12 +213,18 @@ function mergeAuthConfig(raw: Partial<AppAuthConfig> | undefined): AppAuthConfig
   }
 
   const compat = buildCompatibilityPrimary(accounts);
+  const resolvedSeconds = sanitizeIdleTimeoutSeconds(
+    raw.idleTimeoutSeconds,
+    raw.idleTimeoutMinutes
+  );
   return {
     enabled: Boolean(raw.enabled),
     username: compat.username,
     passwordHash: compat.passwordHash,
     passwordSalt: compat.passwordSalt,
     accounts,
+    idleTimeoutMinutes: secondsToCompatMinutes(resolvedSeconds),
+    idleTimeoutSeconds: resolvedSeconds,
     updatedAt,
   };
 }
@@ -211,6 +255,12 @@ interface AuthContextValue {
   activeAccountCount: number;
   activeSuperuserCount: number;
   totalSuperuserCount: number;
+  idleTimeoutMinutes: number;
+  idleTimeoutSeconds: number;
+  idleWarningSeconds: number | null;
+  idleLockNotice: string | null;
+  clearIdleLockNotice: () => void;
+  resetIdleTimer: () => void;
   isAuthLoading: boolean;
   isLoginRequired: boolean;
   isAuthenticated: boolean;
@@ -232,6 +282,8 @@ interface AuthContextValue {
   ) => Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }>;
   logout: () => void;
   setLoginEnabled: (enabled: boolean) => Promise<void>;
+  setIdleTimeoutMinutes: (minutes: number) => Promise<void>;
+  setIdleTimeoutSeconds: (seconds: number) => Promise<void>;
   addLoginAccount: (input: AddLoginAccountInput) => Promise<AppLoginAccount>;
   updateLoginAccount: (
     accountId: string,
@@ -252,6 +304,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthenticatedAppUser | null>(null);
   const [permissionDeniedFeature, setPermissionDeniedFeature] = useState<string | null>(null);
+  const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
+  const [idleLockNotice, setIdleLockNotice] = useState<string | null>(null);
 
   const failedAttemptsRef = useRef(0);
   const cooldownUntilRef = useRef(0);
@@ -259,6 +313,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   authConfigRef.current = authConfig;
   const activeProviderRef = useRef(activeProvider);
   activeProviderRef.current = activeProvider;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const lastActivityAtRef = useRef(Date.now());
+  const lastEventThrottleRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -379,6 +437,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return Boolean(authConfig.enabled && activeAccountCount > 0);
   }, [authConfig.enabled, activeAccountCount]);
 
+  const idleTimeoutSeconds = sanitizeIdleTimeoutSeconds(
+    authConfig.idleTimeoutSeconds,
+    authConfig.idleTimeoutMinutes
+  );
+  const idleTimeoutMinutes = Math.floor(idleTimeoutSeconds / 60);
+  const idleTimeoutSecondsRef = useRef(idleTimeoutSeconds);
+  idleTimeoutSecondsRef.current = idleTimeoutSeconds;
+
   const shouldShowLoginScreen = isLoginRequired && !isAuthenticated;
 
   const isSuperuser = Boolean(
@@ -390,6 +456,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const canManageAccounts = Boolean(!isLoginRequired || isSuperuser);
+
+  const clearIdleLockNotice = () => {
+    setIdleLockNotice(null);
+  };
+
+  const resetIdleTimer = () => {
+    const now = Date.now();
+    lastActivityAtRef.current = now;
+    lastEventThrottleRef.current = now;
+    setIdleWarningSeconds(null);
+  };
 
   useEffect(() => {
     if (isAuthenticated && currentUser) {
@@ -405,6 +482,134 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void requestWorkspaceSessionToken();
     }
   }, [isAuthLoading, isLoginRequired, isAuthenticated, activeProvider, resyncVersion]);
+
+  // Monitor user activity & enforce idle auto-lock timeout (supports seconds & minutes)
+  useEffect(() => {
+    if (!isLoginRequired || !isAuthenticated || idleTimeoutSeconds <= 0) {
+      setIdleWarningSeconds(null);
+      return;
+    }
+
+    const nowInit = Date.now();
+    lastActivityAtRef.current = nowInit;
+    lastEventThrottleRef.current = nowInit;
+    setIdleWarningSeconds(null);
+
+    const timeoutMs = idleTimeoutSeconds * 1000;
+    const warningWindowSec =
+      idleTimeoutSeconds <= 10
+        ? Math.max(2, Math.floor(idleTimeoutSeconds / 2))
+        : idleTimeoutSeconds <= 30
+        ? 5
+        : idleTimeoutSeconds <= 60
+        ? 15
+        : 30;
+    let lockedTriggered = false;
+
+    const triggerIdleLock = () => {
+      if (lockedTriggered) return;
+      lockedTriggered = true;
+      const lockedUser = currentUserRef.current;
+      const lockedSecs = idleTimeoutSecondsRef.current;
+      const titleLabel = formatIdleTimeoutDuration(lockedSecs, false);
+      const textLabel = formatIdleTimeoutDuration(lockedSecs, true);
+
+      if (lockedUser) {
+        void logActivity({
+          category: "AUTH",
+          action: "AUTO_LOCK_IDLE_TIMEOUT",
+          title: `Aplikasi Terkunci Otomatis (${titleLabel} Menganggur)`,
+          description: `Sesi akun "${lockedUser.username}" dikunci otomatis karena aplikasi tidak digunakan selama ${textLabel}.`,
+          targetId: lockedUser.id,
+          actorOverride: {
+            username: lockedUser.username,
+            displayName: lockedUser.displayName,
+            role: lockedUser.role,
+          },
+        });
+      }
+
+      setAppSessionToken(null);
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+      setCurrentActivityActor(null);
+      setIdleWarningSeconds(null);
+      setIdleLockNotice(
+        `Aplikasi otomatis terkunci karena tidak digunakan selama ${textLabel}. Silakan login kembali untuk menggunakan aplikasi.`
+      );
+    };
+
+    const checkIdleState = () => {
+      if (lockedTriggered) return;
+      const elapsed = Date.now() - lastActivityAtRef.current;
+      if (elapsed >= timeoutMs) {
+        triggerIdleLock();
+        return;
+      }
+      const remainingSec = Math.ceil((timeoutMs - elapsed) / 1000);
+      if (remainingSec <= warningWindowSec) {
+        setIdleWarningSeconds((prev) => (prev === remainingSec ? prev : remainingSec));
+      } else {
+        setIdleWarningSeconds((prev) => (prev === null ? null : null));
+      }
+    };
+
+    const markUserActivity = () => {
+      if (lockedTriggered) return;
+      const now = Date.now();
+      // If returning after laptop sleep / background tab exceeded timeout, lock immediately
+      if (now - lastActivityAtRef.current >= timeoutMs) {
+        triggerIdleLock();
+        return;
+      }
+      if (now - lastEventThrottleRef.current < 400) return;
+      lastEventThrottleRef.current = now;
+      lastActivityAtRef.current = now;
+      setIdleWarningSeconds((prev) => (prev === null ? null : null));
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      "mousemove",
+      "mousedown",
+      "keydown",
+      "touchstart",
+      "touchmove",
+      "scroll",
+      "wheel",
+      "click",
+      "pointerdown",
+      "input",
+    ];
+
+    activityEvents.forEach((evtName) => {
+      window.addEventListener(evtName, markUserActivity, {
+        capture: true,
+        passive: true,
+      });
+    });
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        checkIdleState();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+
+    const tickId = window.setInterval(checkIdleState, 500);
+
+    return () => {
+      lockedTriggered = true;
+      window.clearInterval(tickId);
+      activityEvents.forEach((evtName) => {
+        window.removeEventListener(evtName, markUserActivity, {
+          capture: true,
+        });
+      });
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+    };
+  }, [isLoginRequired, isAuthenticated, idleTimeoutSeconds]);
 
   const hasPermission = (feature: AppFeatureKey): boolean => {
     if (!isLoginRequired) return true;
@@ -426,16 +631,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persistAuthConfig = async (
     nextEnabled: boolean,
-    nextAccounts: AppLoginAccount[]
+    nextAccounts: AppLoginAccount[],
+    nextIdleTimeoutSeconds?: number
   ): Promise<AppAuthConfig> => {
     const cleanAccounts = nextAccounts.slice(0, MAX_LOGIN_ACCOUNTS);
     const compat = buildCompatibilityPrimary(cleanAccounts);
+    const cleanIdleTimeoutSeconds =
+      nextIdleTimeoutSeconds !== undefined
+        ? sanitizeIdleTimeoutSeconds(nextIdleTimeoutSeconds)
+        : sanitizeIdleTimeoutSeconds(
+            authConfigRef.current.idleTimeoutSeconds,
+            authConfigRef.current.idleTimeoutMinutes
+          );
     const nextConfig: AppAuthConfig = {
       enabled: nextEnabled,
       username: compat.username,
       passwordHash: compat.passwordHash,
       passwordSalt: compat.passwordSalt,
       accounts: cleanAccounts,
+      idleTimeoutMinutes: secondsToCompatMinutes(cleanIdleTimeoutSeconds),
+      idleTimeoutSeconds: cleanIdleTimeoutSeconds,
       updatedAt: new Date().toISOString(),
     };
 
@@ -586,6 +801,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCurrentUser(signedInUser);
     setCurrentActivityActor(signedInUser);
     setIsAuthenticated(true);
+    setIdleLockNotice(null);
+    setIdleWarningSeconds(null);
+    lastActivityAtRef.current = Date.now();
+    lastEventThrottleRef.current = Date.now();
 
     void logActivity({
       category: "AUTH",
@@ -700,6 +919,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCurrentUser(signedInUser);
     setCurrentActivityActor(signedInUser);
     setIsAuthenticated(true);
+    setIdleLockNotice(null);
+    setIdleWarningSeconds(null);
+    lastActivityAtRef.current = Date.now();
+    lastEventThrottleRef.current = Date.now();
 
     void logActivity({
       category: "AUTH",
@@ -736,6 +959,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsAuthenticated(false);
     setCurrentUser(null);
     setCurrentActivityActor(null);
+    setIdleWarningSeconds(null);
+    setIdleLockNotice(null);
   };
 
   const setLoginEnabled = async (enabled: boolean): Promise<void> => {
@@ -781,6 +1006,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? `Gerbang login aplikasi diaktifkan (${currentActive.length} akun aktif).`
         : "Gerbang login aplikasi dinonaktifkan (akses langsung tanpa login).",
     });
+  };
+
+  const setIdleTimeoutSeconds = async (seconds: number): Promise<void> => {
+    if (!canManageAccounts) {
+      throw new Error(
+        "Hanya akun Superuser yang dapat mengatur timeout kunci otomatis."
+      );
+    }
+
+    const current = authConfigRef.current;
+    const prevSeconds = sanitizeIdleTimeoutSeconds(
+      current.idleTimeoutSeconds,
+      current.idleTimeoutMinutes
+    );
+    const nextSeconds = sanitizeIdleTimeoutSeconds(seconds);
+
+    await persistAuthConfig(current.enabled, current.accounts, nextSeconds);
+    lastActivityAtRef.current = Date.now();
+    lastEventThrottleRef.current = Date.now();
+    setIdleWarningSeconds(null);
+
+    const prevLabel = formatIdleTimeoutDuration(prevSeconds, true);
+    const nextTitleLabel = formatIdleTimeoutDuration(nextSeconds, false);
+    const nextTextLabel = formatIdleTimeoutDuration(nextSeconds, true);
+
+    void logActivity({
+      category: "SETTINGS",
+      action: "IDLE_TIMEOUT_UPDATED",
+      title:
+        nextSeconds > 0
+          ? `Timeout Kunci Otomatis Diatur: ${nextTitleLabel}`
+          : "Timeout Kunci Otomatis Dinonaktifkan",
+      description:
+        nextSeconds > 0
+          ? `Aplikasi akan otomatis mengunci sesi dan meminta login kembali setelah ${nextTextLabel} tidak digunakan (sebelumnya: ${prevLabel}).`
+          : `Penguncian otomatis saat menganggur dinonaktifkan (sebelumnya: ${prevLabel}).`,
+    });
+  };
+
+  const setIdleTimeoutMinutes = async (minutes: number): Promise<void> => {
+    const cleanMins = Math.max(0, Math.round(Number(minutes) || 0));
+    await setIdleTimeoutSeconds(cleanMins * 60);
   };
 
   const addLoginAccount = async (
@@ -1208,6 +1475,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeAccountCount,
         activeSuperuserCount,
         totalSuperuserCount,
+        idleTimeoutMinutes,
+        idleTimeoutSeconds,
+        idleWarningSeconds,
+        idleLockNotice,
+        clearIdleLockNotice,
+        resetIdleTimer,
         isAuthLoading,
         isLoginRequired,
         isAuthenticated,
@@ -1223,6 +1496,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verifySuperuserSession,
         logout,
         setLoginEnabled,
+        setIdleTimeoutMinutes,
+        setIdleTimeoutSeconds,
         addLoginAccount,
         updateLoginAccount,
         deleteLoginAccount,

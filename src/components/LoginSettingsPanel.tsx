@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyRound,
   Lock,
@@ -22,8 +22,9 @@ import {
   Shield,
   Sliders,
   Activity,
+  Timer,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { formatIdleTimeoutDuration, useAuth } from "../context/AuthContext";
 import { useLicense } from "../context/LicenseContext";
 import { AppAccountRole, AppFeatureKey, AppLoginAccount } from "../types";
 import {
@@ -52,6 +53,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
     activeAccountCount,
     activeSuperuserCount,
     totalSuperuserCount,
+    idleTimeoutSeconds,
     isLoginRequired,
     isAuthenticated,
     isSuperuser,
@@ -60,6 +62,7 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
     verifySuperuserSession,
     logout,
     setLoginEnabled,
+    setIdleTimeoutSeconds,
     addLoginAccount,
     updateLoginAccount,
     deleteLoginAccount,
@@ -71,6 +74,29 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
   const usernameLocked = isFeatureLocked("SETTINGS_LOGIN_USERNAME");
 
   const [isToggling, setIsToggling] = useState(false);
+  const [timeoutUnit, setTimeoutUnit] = useState<"seconds" | "minutes">(
+    idleTimeoutSeconds > 0 && idleTimeoutSeconds % 60 !== 0 ? "seconds" : "minutes"
+  );
+  const [timeoutInput, setTimeoutInput] = useState<string>(
+    idleTimeoutSeconds > 0
+      ? idleTimeoutSeconds % 60 === 0
+        ? String(idleTimeoutSeconds / 60)
+        : String(idleTimeoutSeconds)
+      : "15"
+  );
+  const [isSavingTimeout, setIsSavingTimeout] = useState(false);
+
+  useEffect(() => {
+    if (idleTimeoutSeconds > 0) {
+      if (idleTimeoutSeconds % 60 === 0) {
+        setTimeoutUnit("minutes");
+        setTimeoutInput(String(idleTimeoutSeconds / 60));
+      } else {
+        setTimeoutUnit("seconds");
+        setTimeoutInput(String(idleTimeoutSeconds));
+      }
+    }
+  }, [idleTimeoutSeconds]);
   const [searchQuery, setSearchQuery] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -271,6 +297,45 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
       );
     } finally {
       setIsToggling(false);
+    }
+  };
+
+  const handleSaveTimeoutSeconds = async (seconds: number) => {
+    if (isSavingTimeout || !canManageAccounts) return;
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) {
+      showNotice(
+        "error",
+        "Masukkan durasi timeout antara 0 (Nonaktif) hingga 86400 detik (24 jam)."
+      );
+      return;
+    }
+    const cleanSecs = Math.round(seconds);
+    setIsSavingTimeout(true);
+    setFeedback(null);
+    try {
+      await setIdleTimeoutSeconds(cleanSecs);
+      if (cleanSecs > 0) {
+        if (cleanSecs % 60 === 0) {
+          setTimeoutUnit("minutes");
+          setTimeoutInput(String(cleanSecs / 60));
+        } else {
+          setTimeoutUnit("seconds");
+          setTimeoutInput(String(cleanSecs));
+        }
+      }
+      showNotice(
+        "success",
+        cleanSecs > 0
+          ? `Timeout kunci otomatis diatur ke ${formatIdleTimeoutDuration(cleanSecs, true)} menganggur.`
+          : "Timeout kunci otomatis saat menganggur dinonaktifkan."
+      );
+    } catch (err) {
+      showNotice(
+        "error",
+        err instanceof Error ? err.message : "Gagal menyimpan pengaturan timeout."
+      );
+    } finally {
+      setIsSavingTimeout(false);
     }
   };
 
@@ -565,10 +630,20 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                   Hak Akses Akun Anda ({currentUser.username})
                 </h4>
                 <p className="text-xs text-slate-500">
-                  Pengelolaan akun, pengaturan login, hak akses, dan Log Aktivitas hanya dapat diakses oleh akun Superuser.
+                  Pengelolaan akun, pengaturan login, timeout kunci otomatis, hak akses, dan Log Aktivitas hanya dapat dikelola oleh akun Superuser.
                 </p>
               </div>
             </div>
+
+            {idleTimeoutSeconds > 0 && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900">
+                <Timer size={15} className="text-blue-600 shrink-0" />
+                <span>
+                  <span className="font-bold">Kunci Otomatis Aktif:</span> Sesi Anda akan terkunci otomatis jika tidak digunakan selama{" "}
+                  <span className="font-extrabold">{formatIdleTimeoutDuration(idleTimeoutSeconds, true)}</span>.
+                </span>
+              </div>
+            )}
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
               <div className="text-xs font-bold text-slate-800">
@@ -727,6 +802,169 @@ export function LoginSettingsPanel({ onOpenActivityLog }: LoginSettingsPanelProp
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* 2B. Auto-Lock Idle Timeout Configuration */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    idleTimeoutSeconds > 0
+                      ? "bg-gradient-to-b from-blue-500 to-indigo-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_3px_0_#1e3a8a]"
+                      : "bg-slate-100 text-slate-500 border border-slate-200"
+                  }`}
+                >
+                  <Timer size={18} />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm sm:text-base font-bold text-slate-900">
+                      Timeout Kunci Otomatis (Saat Menganggur)
+                    </h4>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                        idleTimeoutSeconds > 0
+                          ? "bg-blue-50 text-blue-800 border-blue-200"
+                          : "bg-slate-100 text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      {formatIdleTimeoutDuration(idleTimeoutSeconds, false)}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {idleTimeoutSeconds > 0
+                      ? `Jika aplikasi tidak digunakan selama ${formatIdleTimeoutDuration(idleTimeoutSeconds, true)}, sesi akan otomatis terkunci dan mewajibkan login kembali.`
+                      : "Atur batas waktu menganggur (hitungan detik atau menit) agar aplikasi otomatis terkunci dan meminta login kembali saat ditinggalkan."}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {idleTimeoutSeconds > 0 && !isLoginRequired && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <AlertCircle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Pengaturan timeout tersimpan (<span className="font-bold">{formatIdleTimeoutDuration(idleTimeoutSeconds, true)}</span>), dan penguncian otomatis akan langsung berjalan setelah <span className="font-bold">Fitur Login Aplikasi</span> diaktifkan.
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { secs: 0, label: "Nonaktif" },
+                  { secs: 10, label: "10 Detik" },
+                  { secs: 15, label: "15 Detik" },
+                  { secs: 30, label: "30 Detik" },
+                  { secs: 45, label: "45 Detik" },
+                  { secs: 60, label: "1 Menit" },
+                  { secs: 180, label: "3 Menit" },
+                  { secs: 300, label: "5 Menit" },
+                  { secs: 600, label: "10 Menit" },
+                  { secs: 900, label: "15 Menit" },
+                  { secs: 1800, label: "30 Menit" },
+                  { secs: 3600, label: "60 Menit" },
+                ].map((preset) => {
+                  const isSelected = idleTimeoutSeconds === preset.secs;
+                  return (
+                    <button
+                      key={preset.secs}
+                      type="button"
+                      disabled={isSavingTimeout}
+                      onClick={() => void handleSaveTimeoutSeconds(preset.secs)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all disabled:opacity-50 ${
+                        isSelected
+                          ? preset.secs === 0
+                            ? "bg-slate-800 text-white border-slate-900 shadow-xs"
+                            : "bg-blue-600 text-white border-blue-700 shadow-xs"
+                          : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = Number(timeoutInput);
+                  const maxVal = timeoutUnit === "seconds" ? 86400 : 1440;
+                  const unitLabel = timeoutUnit === "seconds" ? "detik" : "menit";
+                  if (!Number.isFinite(parsed) || parsed < 1 || parsed > maxVal) {
+                    showNotice(
+                      "error",
+                      `Masukkan angka kustom antara 1 sampai ${maxVal} ${unitLabel}.`
+                    );
+                    return;
+                  }
+                  const targetSeconds =
+                    timeoutUnit === "seconds" ? Math.round(parsed) : Math.round(parsed) * 60;
+                  void handleSaveTimeoutSeconds(targetSeconds);
+                }}
+                className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-1"
+              >
+                <label
+                  htmlFor="idle-timeout-custom-input"
+                  className="text-xs font-bold text-slate-700 shrink-0"
+                >
+                  Durasi Kustom:
+                </label>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    id="idle-timeout-custom-input"
+                    type="number"
+                    min={1}
+                    max={timeoutUnit === "seconds" ? 86400 : 1440}
+                    step={1}
+                    disabled={isSavingTimeout}
+                    value={timeoutInput}
+                    onChange={(e) => setTimeoutInput(e.target.value)}
+                    placeholder={timeoutUnit === "seconds" ? "Contoh: 30" : "Contoh: 5"}
+                    className="w-28 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                  <div className="inline-flex rounded-xl border border-slate-300 bg-slate-50 p-0.5">
+                    <button
+                      type="button"
+                      disabled={isSavingTimeout}
+                      onClick={() => setTimeoutUnit("seconds")}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                        timeoutUnit === "seconds"
+                          ? "bg-blue-600 text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Detik
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingTimeout}
+                      onClick={() => setTimeoutUnit("minutes")}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                        timeoutUnit === "minutes"
+                          ? "bg-blue-600 text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Menit
+                    </button>
+                  </div>
+                  <span className="text-xs text-slate-500 font-medium">
+                    (maks. {timeoutUnit === "seconds" ? "86400 detik" : "1440 menit"})
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSavingTimeout}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-4 py-2 text-xs font-bold text-white transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <Timer size={14} />
+                  <span>{isSavingTimeout ? "Menyimpan..." : "Terapkan Durasi"}</span>
+                </button>
+              </form>
             </div>
           </div>
 

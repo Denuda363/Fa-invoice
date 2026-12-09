@@ -329,6 +329,8 @@ export interface AppAuthConfig {
   passwordHash: string | null;
   passwordSalt: string | null;
   accounts: AppLoginAccount[];
+  idleTimeoutMinutes?: number;
+  idleTimeoutSeconds?: number;
   updatedAt: string;
 }
 

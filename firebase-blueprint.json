@@ -344,6 +344,14 @@
           "type": "array",
           "description": "List of configured application login accounts with role, permission allowlist, and hashed credentials"
         },
+        "idleTimeoutMinutes": {
+          "type": "number",
+          "description": "Auto-lock inactivity timeout duration in minutes (0 = disabled, 1..1440 = minutes before automatic logout/lock)"
+        },
+        "idleTimeoutSeconds": {
+          "type": "number",
+          "description": "Auto-lock inactivity timeout duration in seconds (0 = disabled, 1..86400 = seconds before automatic logout/lock)"
+        },
         "updatedAt": {
           "type": "string",
           "maxLength": 64,

@@ -464,6 +464,8 @@ service cloud.firestore {
           'passwordHash',
           'passwordSalt',
           'accounts',
+          'idleTimeoutMinutes',
+          'idleTimeoutSeconds',
           'updatedAt'
         ])
         && data.enabled is bool
@@ -475,6 +477,16 @@ service cloud.firestore {
           data.accounts is list
           && data.accounts.size() <= 50
           && (data.accounts.size() == 0 || isValidAppLoginAccount(data.accounts[0]))
+        ))
+        && (!('idleTimeoutMinutes' in data) || (
+          isValidNumber(data.idleTimeoutMinutes)
+          && data.idleTimeoutMinutes >= 0
+          && data.idleTimeoutMinutes <= 1440
+        ))
+        && (!('idleTimeoutSeconds' in data) || (
+          isValidNumber(data.idleTimeoutSeconds)
+          && data.idleTimeoutSeconds >= 0
+          && data.idleTimeoutSeconds <= 86400
         ))
         && data.updatedAt is string
         && data.updatedAt.size() <= 64

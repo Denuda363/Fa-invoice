@@ -40,7 +40,7 @@ import { ClockProvider, useClock } from "./context/ClockContext";
 import { NotificationProvider, useNotifications } from "./context/NotificationContext";
 import { DatabaseProviderComponent } from "./context/DatabaseContext";
 import { LicenseProvider, useLicense } from "./context/LicenseContext";
-import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AuthProvider, formatIdleTimeoutDuration, useAuth } from "./context/AuthContext";
 import { useFeatureAccess } from "./hooks/useFeatureAccess";
 import {
   LayoutDashboard,
@@ -58,6 +58,7 @@ import {
   Lock,
   LogOut,
   Activity,
+  Timer,
 } from "lucide-react";
 import { cn } from "./utils";
 import { setErrorLoggerActor, setErrorLoggerView } from "./utils/errorLogger";
@@ -77,6 +78,9 @@ function AppContent() {
     isSuperuser,
     currentUser,
     shouldShowLoginScreen,
+    idleTimeoutSeconds,
+    idleWarningSeconds,
+    resetIdleTimer,
     logout,
   } = useAuth();
   const { isBlocked, getBlockReason } = useFeatureAccess();
@@ -892,6 +896,41 @@ function AppContent() {
             onNavigate={(target) => setView(target)}
           />
         </>
+      )}
+
+      {/* Idle Timeout Pre-Lock Countdown Banner */}
+      {isLoginRequired && idleWarningSeconds !== null && idleWarningSeconds > 0 && (
+        <div className="fixed bottom-20 md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-50 rounded-2xl border border-amber-300 bg-amber-50/95 backdrop-blur-md shadow-2xl p-4 space-y-2.5">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 animate-pulse">
+              <Timer size={18} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-extrabold text-amber-950">
+                Aplikasi akan terkunci dalam {idleWarningSeconds} detik
+              </p>
+              <p className="text-[11px] text-amber-900/90 mt-0.5 leading-snug">
+                Tidak ada aktivitas terdeteksi menjelang batas timeout {formatIdleTimeoutDuration(idleTimeoutSeconds, true)}.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={logout}
+              className="px-3 py-1.5 rounded-xl border border-amber-300 bg-white hover:bg-amber-100 text-[11px] font-bold text-amber-900 transition-colors"
+            >
+              Kunci Sekarang
+            </button>
+            <button
+              type="button"
+              onClick={resetIdleTimer}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-[11px] font-bold text-white shadow-xs transition-colors"
+            >
+              Tetap Masuk
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Licensing, Permission & Hidden Developer Gate Modals */}

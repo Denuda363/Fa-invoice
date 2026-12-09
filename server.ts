@@ -1379,6 +1379,8 @@ async function startServer() {
             passwordHash: null,
             passwordSalt: null,
             accounts: [],
+            idleTimeoutMinutes: 0,
+            idleTimeoutSeconds: 0,
             updatedAt: nowIso,
           });
           createdFirebaseDocs.push("appConfig/appAuth");
@@ -1717,6 +1719,14 @@ async function startServer() {
                   ...tgtAuth,
                   enabled: Boolean(tgtAuth.enabled || srcAuth.enabled),
                   accounts: mergedAccounts,
+                  idleTimeoutMinutes:
+                    typeof srcAuth.idleTimeoutMinutes === "number"
+                      ? srcAuth.idleTimeoutMinutes
+                      : tgtAuth.idleTimeoutMinutes ?? 0,
+                  idleTimeoutSeconds:
+                    typeof srcAuth.idleTimeoutSeconds === "number"
+                      ? srcAuth.idleTimeoutSeconds
+                      : tgtAuth.idleTimeoutSeconds ?? 0,
                   updatedAt: nowIso,
                 };
               }
@@ -1883,6 +1893,14 @@ async function startServer() {
                   ...existingFb,
                   enabled: Boolean(existingFb.enabled || finalAuth.enabled),
                   accounts: mergedAccounts,
+                  idleTimeoutMinutes:
+                    typeof finalAuth.idleTimeoutMinutes === "number"
+                      ? finalAuth.idleTimeoutMinutes
+                      : existingFb.idleTimeoutMinutes ?? 0,
+                  idleTimeoutSeconds:
+                    typeof finalAuth.idleTimeoutSeconds === "number"
+                      ? finalAuth.idleTimeoutSeconds
+                      : existingFb.idleTimeoutSeconds ?? 0,
                   updatedAt: nowIso,
                 };
               }
@@ -2357,10 +2375,32 @@ async function startServer() {
       }
     }
 
+    const rawTimeoutSecs = Number(
+      (config as { idleTimeoutSeconds?: unknown }).idleTimeoutSeconds ?? 0
+    );
+    const rawTimeoutMins = Number(
+      (config as { idleTimeoutMinutes?: unknown }).idleTimeoutMinutes ?? 0
+    );
+    const cleanSeconds =
+      Number.isFinite(rawTimeoutSecs) && rawTimeoutSecs > 0
+        ? Math.max(1, Math.min(86400, Math.round(rawTimeoutSecs)))
+        : Number.isFinite(rawTimeoutMins) && rawTimeoutMins > 0
+        ? Math.max(60, Math.min(86400, Math.round(rawTimeoutMins) * 60))
+        : 0;
+    const cleanMinutes =
+      cleanSeconds >= 60 && cleanSeconds % 60 === 0
+        ? Math.min(1440, cleanSeconds / 60)
+        : 0;
+    const sanitizedConfig: AppAuthConfig = {
+      ...config,
+      idleTimeoutMinutes: cleanMinutes,
+      idleTimeoutSeconds: cleanSeconds,
+    };
+
     try {
       const { error } = await supabase.from("app_config").upsert({
         id: "appAuth",
-        data: config,
+        data: sanitizedConfig,
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
@@ -2385,7 +2425,7 @@ async function startServer() {
         }
       }
 
-      res.json({ ok: true, config, upgradedToken });
+      res.json({ ok: true, config: sanitizedConfig, upgradedToken });
     } catch (err) {
       console.error("PUT /api/supabase/auth-config error:", err);
       res.status(500).json({ ok: false, error: "Gagal menyimpan konfigurasi akun ke Supabase." });
