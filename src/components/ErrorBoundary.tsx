@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
+import { reportErrorLog } from "../utils/errorLogger";
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -29,6 +30,18 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: unknown, info: React.ErrorInfo) {
     console.error("Application ErrorBoundary caught error:", error, info);
+    const errObj = error instanceof Error ? error : null;
+    void reportErrorLog({
+      source: "REACT_BOUNDARY",
+      severity: "CRITICAL",
+      errorName: errObj?.name || "ReactRenderError",
+      message: errObj?.message || String(error || "React ErrorBoundary crash"),
+      stackTrace: errObj?.stack || "",
+      componentStack: info?.componentStack || "",
+      extra: {
+        errorString: String(error),
+      },
+    });
   }
 
   handleReload = () => {

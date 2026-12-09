@@ -60,6 +60,24 @@ export function setCurrentDatabaseProvider(provider: DatabaseProvider): void {
   currentDatabaseProvider = provider;
 }
 
+export type FetchTransport = (
+  input: RequestInfo | URL,
+  init?: RequestInit
+) => Promise<Response>;
+
+let customFetchTransport: FetchTransport | null = null;
+
+export function setApiFetchTransport(transport: FetchTransport | null): void {
+  customFetchTransport = transport;
+}
+
+function runFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (customFetchTransport) {
+    return customFetchTransport(input, init);
+  }
+  return fetch(input, init);
+}
+
 export async function apiFetch(
   input: string,
   init: RequestInit & { preferDeveloperToken?: boolean } = {}
@@ -73,7 +91,7 @@ export async function apiFetch(
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  return fetch(input, {
+  return runFetch(input, {
     ...rest,
     headers,
   });
@@ -81,7 +99,7 @@ export async function apiFetch(
 
 export async function requestWorkspaceSessionToken(): Promise<string | null> {
   try {
-    const res = await fetch("/api/auth/session", {
+    const res = await runFetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "workspace" }),
@@ -103,7 +121,7 @@ export async function requestLoginSessionToken(
   password: string
 ): Promise<string | null> {
   try {
-    const res = await fetch("/api/auth/session", {
+    const res = await runFetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "login", username, password }),
@@ -122,7 +140,7 @@ export async function requestLoginSessionToken(
 
 export async function requestDeveloperSessionToken(pin: string): Promise<string | null> {
   try {
-    const res = await fetch("/api/auth/session", {
+    const res = await runFetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "developer", pin }),

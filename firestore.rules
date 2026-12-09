@@ -362,6 +362,94 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() <= 64;
     }
 
+    function isValidErrorLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'source',
+          'severity',
+          'status',
+          'errorName',
+          'message',
+          'stackTrace',
+          'componentStack',
+          'pageUrl',
+          'routeView',
+          'databaseProvider',
+          'actorUsername',
+          'actorRole',
+          'userAgent',
+          'viewport',
+          'extraData',
+          'breadcrumbs',
+          'troubleshootingHint',
+          'fingerprint',
+          'occurrenceCount',
+          'developerNote',
+          'resolvedAt',
+          'createdAt',
+          'lastOccurredAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'source',
+          'severity',
+          'status',
+          'errorName',
+          'message',
+          'stackTrace',
+          'componentStack',
+          'pageUrl',
+          'routeView',
+          'databaseProvider',
+          'actorUsername',
+          'actorRole',
+          'userAgent',
+          'viewport',
+          'extraData',
+          'breadcrumbs',
+          'troubleshootingHint',
+          'fingerprint',
+          'occurrenceCount',
+          'developerNote',
+          'resolvedAt',
+          'createdAt',
+          'lastOccurredAt'
+        ])
+        && isValidId(data.id)
+        && data.source in [
+          'CLIENT_RUNTIME',
+          'PROMISE_REJECTION',
+          'REACT_BOUNDARY',
+          'CONSOLE_ERROR',
+          'FIREBASE',
+          'NETWORK_API',
+          'SERVER_API',
+          'MANUAL'
+        ]
+        && data.severity in ['CRITICAL', 'ERROR', 'WARNING']
+        && data.status in ['OPEN', 'RESOLVED']
+        && data.errorName is string && data.errorName.size() >= 1 && data.errorName.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && data.stackTrace is string && data.stackTrace.size() <= 5000
+        && data.componentStack is string && data.componentStack.size() <= 2500
+        && data.pageUrl is string && data.pageUrl.size() <= 500
+        && data.routeView is string && data.routeView.size() <= 120
+        && data.databaseProvider in ['firebase', 'supabase']
+        && data.actorUsername is string && data.actorUsername.size() <= 80
+        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.userAgent is string && data.userAgent.size() <= 400
+        && data.viewport is string && data.viewport.size() <= 80
+        && data.extraData is string && data.extraData.size() <= 3000
+        && data.breadcrumbs is string && data.breadcrumbs.size() <= 2000
+        && data.troubleshootingHint is string && data.troubleshootingHint.size() <= 1000
+        && data.fingerprint is string && data.fingerprint.size() >= 1 && data.fingerprint.size() <= 120
+        && isValidNumber(data.occurrenceCount) && data.occurrenceCount >= 1 && data.occurrenceCount <= 1000000
+        && data.developerNote is string && data.developerNote.size() <= 500
+        && isNullableString(data.resolvedAt, 64)
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.lastOccurredAt is string && data.lastOccurredAt.size() >= 1 && data.lastOccurredAt.size() <= 64;
+    }
+
     function isValidAppAuthConfig(data) {
       return data.keys().hasAll([
           'enabled',
@@ -525,6 +613,50 @@ service cloud.firestore {
         && incoming().id == logId;
       allow update: if false;
       allow delete: if isValidId(logId);
+    }
+
+    match /errorLogs/{errorId} {
+      allow get: if isValidId(errorId);
+      allow list: if true;
+      allow create: if isValidId(errorId)
+        && isValidErrorLog(incoming())
+        && incoming().id == errorId;
+      allow update: if isValidId(errorId)
+        && isValidErrorLog(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().source == existing().source
+        && incoming().fingerprint == existing().fingerprint
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'resolvedAt',
+            'developerNote'
+          ])
+          || (
+            incoming().occurrenceCount >= existing().occurrenceCount
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'occurrenceCount',
+              'lastOccurredAt',
+              'status',
+              'resolvedAt',
+              'severity',
+              'stackTrace',
+              'componentStack',
+              'extraData',
+              'breadcrumbs',
+              'troubleshootingHint',
+              'pageUrl',
+              'routeView',
+              'databaseProvider',
+              'actorUsername',
+              'actorRole',
+              'userAgent',
+              'viewport'
+            ])
+          )
+        );
+      allow delete: if isValidId(errorId);
     }
   }
 }

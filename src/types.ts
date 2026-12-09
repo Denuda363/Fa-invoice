@@ -438,3 +438,42 @@ export interface MigrationResult {
   completedAt: string;
 }
 
+export type ErrorLogSource =
+  | "CLIENT_RUNTIME"
+  | "PROMISE_REJECTION"
+  | "REACT_BOUNDARY"
+  | "CONSOLE_ERROR"
+  | "FIREBASE"
+  | "NETWORK_API"
+  | "SERVER_API"
+  | "MANUAL";
+
+export type ErrorLogSeverity = "CRITICAL" | "ERROR" | "WARNING";
+export type ErrorLogStatus = "OPEN" | "RESOLVED";
+
+export interface ErrorLogEntry {
+  id: string;
+  source: ErrorLogSource;
+  severity: ErrorLogSeverity;
+  status: ErrorLogStatus;
+  errorName: string;
+  message: string;
+  stackTrace: string;
+  componentStack: string;
+  pageUrl: string;
+  routeView: string;
+  databaseProvider: DatabaseProvider;
+  actorUsername: string;
+  actorRole: string;
+  userAgent: string;
+  viewport: string;
+  extraData: string;
+  breadcrumbs: string;
+  troubleshootingHint: string;
+  fingerprint: string;
+  occurrenceCount: number;
+  developerNote: string;
+  resolvedAt: string | null;
+  createdAt: string;
+  lastOccurredAt: string;
+}

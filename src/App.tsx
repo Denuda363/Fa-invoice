@@ -60,6 +60,7 @@ import {
   Activity,
 } from "lucide-react";
 import { cn } from "./utils";
+import { setErrorLoggerActor, setErrorLoggerView } from "./utils/errorLogger";
 
 function AppContent() {
   const { notifyTransaction } = useNotifications();
@@ -120,8 +121,9 @@ function AppContent() {
   const companyTagline = store.companyProfile?.tagline || "Manajemen Faktur";
   const companyIcon = store.companyProfile?.iconUrl || "";
 
-  // Smooth scroll back to top when switching views
+  // Smooth scroll back to top when switching views and track view context for error logs
   useEffect(() => {
+    setErrorLoggerView(view);
     if (isFirstViewMount.current) {
       isFirstViewMount.current = false;
       return;
@@ -129,6 +131,14 @@ function AppContent() {
     mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [view]);
+
+  useEffect(() => {
+    if (currentUser) {
+      setErrorLoggerActor(currentUser.username, currentUser.role);
+    } else {
+      setErrorLoggerActor("Pengguna (Tanpa Login)", "guest");
+    }
+  }, [currentUser]);
 
   // Dynamically sync browser title & favicon with Company Profile & uploaded icon
   useEffect(() => {

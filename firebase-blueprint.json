@@ -520,6 +520,172 @@
         "fontId",
         "updatedAt"
       ]
+    },
+    "ErrorLog": {
+      "title": "ErrorLog",
+      "description": "Detailed runtime, network, React boundary, Firebase, and server error/bug diagnostic log accessible exclusively in Developer Mode.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "minLength": 3,
+          "maxLength": 64,
+          "description": "Unique error log document ID"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "CLIENT_RUNTIME",
+            "PROMISE_REJECTION",
+            "REACT_BOUNDARY",
+            "CONSOLE_ERROR",
+            "FIREBASE",
+            "NETWORK_API",
+            "SERVER_API",
+            "MANUAL"
+          ],
+          "description": "Origin subsystem where the error was captured"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["CRITICAL", "ERROR", "WARNING"],
+          "description": "Impact severity level"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "RESOLVED"],
+          "description": "Developer triage resolution status"
+        },
+        "errorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Error class or short code name"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Human-readable error message"
+        },
+        "stackTrace": {
+          "type": "string",
+          "maxLength": 5000,
+          "description": "Full JavaScript or server stack trace"
+        },
+        "componentStack": {
+          "type": "string",
+          "maxLength": 2500,
+          "description": "React component tree or file location details"
+        },
+        "pageUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "URL where the error occurred"
+        },
+        "routeView": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Active application view or screen when the error happened"
+        },
+        "databaseProvider": {
+          "type": "string",
+          "enum": ["firebase", "supabase"],
+          "description": "Active database provider when the error occurred"
+        },
+        "actorUsername": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Active app user username or Guest"
+        },
+        "actorRole": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Active app user role"
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Browser and OS user agent string"
+        },
+        "viewport": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Viewport size and online status"
+        },
+        "extraData": {
+          "type": "string",
+          "maxLength": 3000,
+          "description": "Serialized diagnostic metadata (HTTP details, Firestore info, file location)"
+        },
+        "breadcrumbs": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Recent navigation/user breadcrumbs leading up to the error"
+        },
+        "troubleshootingHint": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Automated root cause diagnosis and troubleshooting steps"
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Normalized signature for grouping recurring errors"
+        },
+        "occurrenceCount": {
+          "type": "number",
+          "description": "Number of times this error fingerprint recurred"
+        },
+        "developerNote": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Developer troubleshooting or fix note"
+        },
+        "resolvedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when marked resolved"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of initial occurrence"
+        },
+        "lastOccurredAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of most recent occurrence"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "severity",
+        "status",
+        "errorName",
+        "message",
+        "stackTrace",
+        "componentStack",
+        "pageUrl",
+        "routeView",
+        "databaseProvider",
+        "actorUsername",
+        "actorRole",
+        "userAgent",
+        "viewport",
+        "extraData",
+        "breadcrumbs",
+        "troubleshootingHint",
+        "fingerprint",
+        "occurrenceCount",
+        "developerNote",
+        "resolvedAt",
+        "createdAt",
+        "lastOccurredAt"
+      ]
     }
   },
   "firestore": {
@@ -554,6 +720,10 @@
     "/activityLogs/{logId}": {
       "schema": "ActivityLog",
       "description": "Application activity audit log accessible exclusively to superuser accounts"
+    },
+    "/errorLogs/{errorId}": {
+      "schema": "ErrorLog",
+      "description": "Detailed bug and error diagnostic logs accessible exclusively inside Developer Mode"
     }
   }
 }

@@ -153,3 +153,38 @@ ${selected.map((s) => `-- --- ${s.label} ---\n${s.ddl}`).join("\n\n")}
 }
 
 export const SUPABASE_SCHEMA_SQL = buildSupabaseTablesSql();
+
+export const SUPABASE_ERROR_LOGS_DDL = `-- --- Log Error & Bug Developer (error_logs) ---
+CREATE TABLE IF NOT EXISTS public.error_logs (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('CRITICAL', 'ERROR', 'WARNING')),
+  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED')),
+  error_name TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  stack_trace TEXT NOT NULL DEFAULT '',
+  component_stack TEXT NOT NULL DEFAULT '',
+  page_url TEXT NOT NULL DEFAULT '',
+  route_view TEXT NOT NULL DEFAULT '',
+  database_provider TEXT NOT NULL DEFAULT 'firebase',
+  actor_username TEXT NOT NULL DEFAULT '',
+  actor_role TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  viewport TEXT NOT NULL DEFAULT '',
+  extra_data TEXT NOT NULL DEFAULT '',
+  breadcrumbs TEXT NOT NULL DEFAULT '',
+  troubleshooting_hint TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
+  developer_note TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT,
+  created_at TEXT NOT NULL,
+  last_occurred_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_error_logs_last_occurred_at
+  ON public.error_logs (last_occurred_at DESC);
+
+ALTER TABLE public.error_logs ENABLE ROW LEVEL SECURITY;
+`;
+

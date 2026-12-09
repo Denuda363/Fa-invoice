@@ -9,6 +9,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Pool } from "pg";
 import {
   REQUIRED_SUPABASE_TABLES,
+  SUPABASE_ERROR_LOGS_DDL,
   SUPABASE_SCHEMA_SQL,
   SUPABASE_TABLE_SPECS,
   buildSupabaseTablesSql,
@@ -28,6 +29,10 @@ import type {
   DatabaseProvider,
   DeveloperLicenseConfig,
   DurationUnit,
+  ErrorLogEntry,
+  ErrorLogSeverity,
+  ErrorLogSource,
+  ErrorLogStatus,
   FirebaseResourceCheck,
   LicenseStatus,
   MigrationMode,
@@ -3238,6 +3243,320 @@ async function startServer() {
     } catch (err) {
       console.error("DELETE /api/supabase/activity-logs error:", err);
       res.status(500).json({ ok: false, error: "Gagal membersihkan log aktivitas." });
+    }
+  });
+
+  const VALID_ERROR_SOURCES = new Set<ErrorLogSource>([
+    "CLIENT_RUNTIME",
+    "PROMISE_REJECTION",
+    "REACT_BOUNDARY",
+    "CONSOLE_ERROR",
+    "FIREBASE",
+    "NETWORK_API",
+    "SERVER_API",
+    "MANUAL",
+  ]);
+  const VALID_ERROR_SEVERITIES = new Set<ErrorLogSeverity>(["CRITICAL", "ERROR", "WARNING"]);
+  const VALID_ERROR_STATUSES = new Set<ErrorLogStatus>(["OPEN", "RESOLVED"]);
+
+  function mapErrorLogEntryToRow(entry: ErrorLogEntry) {
+    const safeSource: ErrorLogSource = VALID_ERROR_SOURCES.has(entry.source)
+      ? entry.source
+      : "CLIENT_RUNTIME";
+    const safeSeverity: ErrorLogSeverity = VALID_ERROR_SEVERITIES.has(entry.severity)
+      ? entry.severity
+      : "ERROR";
+    const safeStatus: ErrorLogStatus = VALID_ERROR_STATUSES.has(entry.status)
+      ? entry.status
+      : "OPEN";
+    const nowIso = new Date().toISOString();
+    return {
+      id: String(entry.id || "").slice(0, 64),
+      source: safeSource,
+      severity: safeSeverity,
+      status: safeStatus,
+      error_name: String(entry.errorName || "Error").slice(0, 120),
+      message: String(entry.message || "Unknown error").slice(0, 1000),
+      stack_trace: String(entry.stackTrace || "").slice(0, 5000),
+      component_stack: String(entry.componentStack || "").slice(0, 2500),
+      page_url: String(entry.pageUrl || "").slice(0, 500),
+      route_view: String(entry.routeView || "").slice(0, 120),
+      database_provider: entry.databaseProvider === "supabase" ? "supabase" : "firebase",
+      actor_username: String(entry.actorUsername || "").slice(0, 80),
+      actor_role: String(entry.actorRole || "").slice(0, 40),
+      user_agent: String(entry.userAgent || "").slice(0, 400),
+      viewport: String(entry.viewport || "").slice(0, 80),
+      extra_data: String(entry.extraData || "").slice(0, 3000),
+      breadcrumbs: String(entry.breadcrumbs || "").slice(0, 2000),
+      troubleshooting_hint: String(entry.troubleshootingHint || "").slice(0, 1000),
+      fingerprint: String(entry.fingerprint || entry.id || "err").slice(0, 120),
+      occurrence_count: Math.min(
+        1000000,
+        Math.max(1, Math.round(Number(entry.occurrenceCount) || 1))
+      ),
+      developer_note: String(entry.developerNote || "").slice(0, 500),
+      resolved_at: entry.resolvedAt ? String(entry.resolvedAt).slice(0, 64) : null,
+      created_at: String(entry.createdAt || nowIso).slice(0, 64),
+      last_occurred_at: String(entry.lastOccurredAt || entry.createdAt || nowIso).slice(0, 64),
+    };
+  }
+
+  function mapErrorLogRowToEntry(row: Record<string, unknown>): ErrorLogEntry {
+    const rawSource = String(row.source || "CLIENT_RUNTIME") as ErrorLogSource;
+    const rawSeverity = String(row.severity || "ERROR") as ErrorLogSeverity;
+    const rawStatus = String(row.status || "OPEN") as ErrorLogStatus;
+    return {
+      id: String(row.id || ""),
+      source: VALID_ERROR_SOURCES.has(rawSource) ? rawSource : "CLIENT_RUNTIME",
+      severity: VALID_ERROR_SEVERITIES.has(rawSeverity) ? rawSeverity : "ERROR",
+      status: VALID_ERROR_STATUSES.has(rawStatus) ? rawStatus : "OPEN",
+      errorName: String(row.error_name || "Error"),
+      message: String(row.message || ""),
+      stackTrace: String(row.stack_trace || ""),
+      componentStack: String(row.component_stack || ""),
+      pageUrl: String(row.page_url || ""),
+      routeView: String(row.route_view || ""),
+      databaseProvider: row.database_provider === "supabase" ? "supabase" : "firebase",
+      actorUsername: String(row.actor_username || ""),
+      actorRole: String(row.actor_role || ""),
+      userAgent: String(row.user_agent || ""),
+      viewport: String(row.viewport || ""),
+      extraData: String(row.extra_data || ""),
+      breadcrumbs: String(row.breadcrumbs || ""),
+      troubleshootingHint: String(row.troubleshooting_hint || ""),
+      fingerprint: String(row.fingerprint || ""),
+      occurrenceCount: Math.max(1, Number(row.occurrence_count) || 1),
+      developerNote: String(row.developer_note || ""),
+      resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+      createdAt: String(row.created_at || ""),
+      lastOccurredAt: String(row.last_occurred_at || row.created_at || ""),
+    };
+  }
+
+  let attemptedErrorLogsDdl = false;
+  async function tryAutoCreateErrorLogsTable(): Promise<boolean> {
+    const envCfg = getSupabaseEnvConfig();
+    if (!envCfg.dbUrl) return false;
+    const pool = new Pool({
+      connectionString: envCfg.dbUrl,
+      ssl: { rejectUnauthorized: false },
+      connectionTimeoutMillis: 10000,
+    });
+    try {
+      await pool.query(SUPABASE_ERROR_LOGS_DDL);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await pool.end().catch(() => {});
+    }
+  }
+
+  // Developer-only Error Logs (Supabase)
+  app.get("/api/supabase/error-logs", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    const rawLimit = Number(req.query.limit) || 200;
+    const limitCount = Math.min(1000, Math.max(10, Math.round(rawLimit)));
+
+    try {
+      let { data, error } = await supabase
+        .from("error_logs")
+        .select("*")
+        .order("last_occurred_at", { ascending: false })
+        .limit(limitCount);
+
+      if (error && isMissingTableError(error.message) && !attemptedErrorLogsDdl) {
+        attemptedErrorLogsDdl = true;
+        const created = await tryAutoCreateErrorLogsTable();
+        if (created) {
+          const retry = await supabase
+            .from("error_logs")
+            .select("*")
+            .order("last_occurred_at", { ascending: false })
+            .limit(limitCount);
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+
+      if (error) {
+        if (isMissingTableError(error.message)) {
+          res.json({ logs: [], tableMissing: true });
+          return;
+        }
+        throw error;
+      }
+
+      const logs = (data || []).map((r) =>
+        mapErrorLogRowToEntry(r as Record<string, unknown>)
+      );
+      res.json({ logs, tableMissing: false });
+    } catch (err) {
+      console.error("GET /api/supabase/error-logs error:", err);
+      res.status(500).json({ ok: false, error: "Gagal memuat log error dari Supabase." });
+    }
+  });
+
+  app.post("/api/supabase/error-logs", async (req: Request, res: Response) => {
+    const entry = req.body as ErrorLogEntry;
+    if (!entry || !entry.id || !entry.message) {
+      res.status(400).json({ ok: false, error: "Format entri log error tidak valid." });
+      return;
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    try {
+      const row = mapErrorLogEntryToRow(entry);
+      let { error } = await supabase
+        .from("error_logs")
+        .upsert(row, { onConflict: "id" });
+
+      if (error && isMissingTableError(error.message) && !attemptedErrorLogsDdl) {
+        attemptedErrorLogsDdl = true;
+        const created = await tryAutoCreateErrorLogsTable();
+        if (created) {
+          const retry = await supabase
+            .from("error_logs")
+            .upsert(row, { onConflict: "id" });
+          error = retry.error;
+        }
+      }
+
+      if (error) {
+        if (isMissingTableError(error.message)) {
+          res.json({ ok: false, tableMissing: true });
+          return;
+        }
+        throw error;
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("POST /api/supabase/error-logs error:", err);
+      res.status(500).json({ ok: false, error: "Gagal menyimpan log error ke Supabase." });
+    }
+  });
+
+  app.post("/api/supabase/error-logs/init", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    const envCfg = getSupabaseEnvConfig();
+    if (!envCfg.dbUrl) {
+      res.status(400).json({
+        ok: false,
+        error:
+          "Koneksi PostgreSQL langsung (SUPABASE_DB_URL / SUPABASE_DB_PASSWORD) belum disetel. Salin script SQL tabel error_logs lalu jalankan di Supabase SQL Editor.",
+      });
+      return;
+    }
+
+    const created = await tryAutoCreateErrorLogsTable();
+    if (!created) {
+      res.status(500).json({
+        ok: false,
+        error: "Gagal membuat tabel error_logs di PostgreSQL.",
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      message: "Tabel error_logs berhasil dibuat / diverifikasi di Supabase.",
+    });
+  });
+
+  app.patch("/api/supabase/error-logs/:id", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      status?: ErrorLogStatus;
+      developerNote?: string;
+      resolvedAt?: string | null;
+    };
+    const nextStatus: ErrorLogStatus = body.status === "RESOLVED" ? "RESOLVED" : "OPEN";
+
+    try {
+      const { error } = await supabase
+        .from("error_logs")
+        .update({
+          status: nextStatus,
+          developer_note: String(body.developerNote || "").slice(0, 500),
+          resolved_at: body.resolvedAt ? String(body.resolvedAt).slice(0, 64) : null,
+        })
+        .eq("id", req.params.id);
+      if (error) throw error;
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("PATCH /api/supabase/error-logs/:id error:", err);
+      res.status(500).json({ ok: false, error: "Gagal memperbarui status log error." });
+    }
+  });
+
+  app.delete("/api/supabase/error-logs/:id", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    try {
+      const { error } = await supabase
+        .from("error_logs")
+        .delete()
+        .eq("id", req.params.id);
+      if (error) throw error;
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("DELETE /api/supabase/error-logs/:id error:", err);
+      res.status(500).json({ ok: false, error: "Gagal menghapus log error." });
+    }
+  });
+
+  app.delete("/api/supabase/error-logs", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
+      return;
+    }
+
+    const onlyResolved = String(req.query.status || "").toUpperCase() === "RESOLVED";
+    try {
+      const queryBuilder = supabase.from("error_logs").delete();
+      const { error } = onlyResolved
+        ? await queryBuilder.eq("status", "RESOLVED")
+        : await queryBuilder.neq("id", "__never_match__");
+      if (error) throw error;
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("DELETE /api/supabase/error-logs error:", err);
+      res.status(500).json({ ok: false, error: "Gagal membersihkan log error." });
     }
   });
 

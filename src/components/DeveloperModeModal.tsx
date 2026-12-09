@@ -31,6 +31,7 @@ import {
   ArrowUp,
   ArrowDown,
   Crown,
+  Bug,
 } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import { useLicense } from "../context/LicenseContext";
@@ -59,8 +60,10 @@ import {
 } from "../utils/licensePricing";
 import { normalizeActivationCode } from "../utils/developerCrypto";
 import { formatCurrency } from "../utils";
+import { DeveloperErrorLogPanel } from "./DeveloperErrorLogPanel";
+import { fetchAllErrorLogs, onErrorLogsChanged } from "../utils/errorLogger";
 
-type DevTab = "lock" | "orders" | "codes" | "pricing" | "contact";
+type DevTab = "lock" | "orders" | "codes" | "pricing" | "contact" | "errors";
 
 export function DeveloperModeModal() {
   const {
@@ -93,6 +96,7 @@ export function DeveloperModeModal() {
   } = useLicense();
 
   const [activeTab, setActiveTab] = useState<DevTab>("lock");
+  const [openErrorCount, setOpenErrorCount] = useState(0);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -152,6 +156,24 @@ export function DeveloperModeModal() {
     setAutoFulfillOrders(Boolean(config.autoFulfillOrders));
     setContact(config.developerContact);
     setConfirmCancelActive(false);
+
+    let cancelled = false;
+    const syncErrBadge = async () => {
+      try {
+        const res = await fetchAllErrorLogs(200);
+        if (!cancelled) {
+          setOpenErrorCount(res.logs.filter((l) => l.status === "OPEN").length);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void syncErrBadge();
+    const unsubErr = onErrorLogsChanged(() => void syncErrBadge());
+    return () => {
+      cancelled = true;
+      unsubErr();
+    };
   }, [isDeveloperConsoleOpen, config]);
 
   const notify = (type: "success" | "error", text: string) => {
@@ -753,6 +775,12 @@ export function DeveloperModeModal() {
             { id: "codes" as DevTab, label: "Kode Aktivasi", icon: KeyRound, badge: 0 },
             { id: "pricing" as DevTab, label: "Harga, Diskon & Promo", icon: Tag, badge: 0 },
             { id: "contact" as DevTab, label: "Kontak & Keamanan", icon: PhoneCall, badge: 0 },
+            {
+              id: "errors" as DevTab,
+              label: "Log Error & Bug",
+              icon: Bug,
+              badge: openErrorCount,
+            },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -770,7 +798,13 @@ export function DeveloperModeModal() {
                 <Icon size={15} />
                 <span>{tab.label}</span>
                 {tab.badge > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                      tab.id === "errors"
+                        ? "bg-rose-500 text-white"
+                        : "bg-amber-500 text-slate-950"
+                    }`}
+                  >
                     {tab.badge}
                   </span>
                 )}
@@ -2769,6 +2803,14 @@ export function DeveloperModeModal() {
                 )}
               </form>
             </div>
+          )}
+
+          {/* TAB 6: ERROR & BUG DIAGNOSTIC LOG */}
+          {activeTab === "errors" && (
+            <DeveloperErrorLogPanel
+              onNotify={notify}
+              onOpenCountChange={setOpenErrorCount}
+            />
           )}
         </div>
       </div>
