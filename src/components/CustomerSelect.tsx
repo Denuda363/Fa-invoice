@@ -26,9 +26,11 @@ export function CustomerSelect({
   const inputElRef = externalRef || internalRef;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const dropdownSearchRef = useRef<HTMLInputElement | null>(null);
 
   const [isOpen, setIsOpen] = useState(false);
   const [showAllOnOpen, setShowAllOnOpen] = useState(false);
+  const [dropdownSearch, setDropdownSearch] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
     top: 0,
@@ -42,39 +44,56 @@ export function CustomerSelect({
     );
   }, [customers]);
 
+  // Active search query: prioritize the dedicated dropdown search input if non-empty,
+  // otherwise use the main input text unless opened via focus/chevron to browse all.
+  const activeQuery = useMemo(() => {
+    const innerQ = dropdownSearch.trim();
+    if (innerQ) return innerQ;
+    if (showAllOnOpen) return "";
+    return value.trim();
+  }, [dropdownSearch, showAllOnOpen, value]);
+
   const filteredCustomers = useMemo(() => {
-    const q = value.trim().toLowerCase();
-    if (showAllOnOpen || !q) return sortedCustomers;
+    const q = activeQuery.toLowerCase();
+    if (!q) return sortedCustomers;
     return sortedCustomers.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         (c.phone && c.phone.toLowerCase().includes(q)) ||
         (c.address && c.address.toLowerCase().includes(q))
     );
-  }, [sortedCustomers, value, showAllOnOpen]);
+  }, [sortedCustomers, activeQuery]);
 
   const exactMatch = useMemo(() => {
-    const q = value.trim().toLowerCase();
+    const q = activeQuery.trim().toLowerCase();
     if (!q) return false;
     return sortedCustomers.some((c) => c.name.trim().toLowerCase() === q);
-  }, [sortedCustomers, value]);
+  }, [sortedCustomers, activeQuery]);
 
   const updatePosition = () => {
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
-    const maxDropdownH = 260;
+    const maxDropdownH = 320;
     const openUpward = spaceBelow < maxDropdownH && rect.top > spaceBelow;
     setCoords({
-      top: openUpward ? Math.max(8, rect.top - Math.min(maxDropdownH, 240) - 6) : rect.bottom + 6,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 260) - 8)),
-      width: Math.max(rect.width, 240),
+      top: openUpward
+        ? Math.max(8, rect.top - Math.min(maxDropdownH, 300) - 6)
+        : rect.bottom + 6,
+      left: Math.max(
+        8,
+        Math.min(rect.left, window.innerWidth - Math.max(rect.width, 280) - 8)
+      ),
+      width: Math.max(rect.width, 280),
     });
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setDropdownSearch("");
+      return;
+    }
     updatePosition();
 
     const handleOutside = (e: MouseEvent) => {
@@ -103,15 +122,16 @@ export function CustomerSelect({
 
   useEffect(() => {
     setHighlightedIndex(0);
-  }, [filteredCustomers.length, value]);
+  }, [filteredCustomers.length, activeQuery]);
 
   const selectCustomer = (name: string) => {
     onChange(name);
+    setDropdownSearch("");
     setIsOpen(false);
     setShowAllOnOpen(false);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleNavigationKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!isOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       setIsOpen(true);
       setShowAllOnOpen(true);
@@ -129,18 +149,26 @@ export function CustomerSelect({
       e.preventDefault();
       if (filteredCustomers.length > 0) {
         setHighlightedIndex(
-          (prev) => (prev - 1 + filteredCustomers.length) % filteredCustomers.length
+          (prev) =>
+            (prev - 1 + filteredCustomers.length) % filteredCustomers.length
         );
       }
     } else if (e.key === "Enter") {
-      if (filteredCustomers.length > 0 && highlightedIndex < filteredCustomers.length) {
+      if (
+        filteredCustomers.length > 0 &&
+        highlightedIndex < filteredCustomers.length
+      ) {
         e.preventDefault();
         selectCustomer(filteredCustomers[highlightedIndex].name);
+      } else if (dropdownSearch.trim()) {
+        e.preventDefault();
+        selectCustomer(dropdownSearch.trim());
       } else {
         setIsOpen(false);
       }
     } else if (e.key === "Escape") {
       setIsOpen(false);
+      inputElRef.current?.focus();
     }
   };
 
@@ -163,10 +191,11 @@ export function CustomerSelect({
           }}
           onChange={(e) => {
             setShowAllOnOpen(false);
+            setDropdownSearch("");
             onChange(e.target.value);
             if (!isOpen) setIsOpen(true);
           }}
-          onKeyDown={handleKeyDown}
+          onKeyDown={handleNavigationKeyDown}
           placeholder={placeholder}
           className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-14 py-2 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none transition-colors"
         />
@@ -177,6 +206,7 @@ export function CustomerSelect({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 onChange("");
+                setDropdownSearch("");
                 setShowAllOnOpen(true);
                 setIsOpen(true);
                 inputElRef.current?.focus();
@@ -193,16 +223,25 @@ export function CustomerSelect({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setShowAllOnOpen(true);
-              setIsOpen((prev) => !prev);
-              inputElRef.current?.focus();
+              setIsOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  window.requestAnimationFrame(() => {
+                    dropdownSearchRef.current?.focus();
+                  });
+                }
+                return next;
+              });
             }}
             className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-            title="Pilih dari daftar konsumen"
-            aria-label="Tampilkan daftar konsumen"
+            title="Cari & pilih dari daftar konsumen"
+            aria-label="Cari dan tampilkan daftar konsumen"
           >
             <ChevronDown
               size={15}
-              className={`transition-transform duration-150 ${isOpen ? "rotate-180" : ""}`}
+              className={`transition-transform duration-150 ${
+                isOpen ? "rotate-180" : ""
+              }`}
             />
           </button>
         </div>
@@ -222,18 +261,51 @@ export function CustomerSelect({
             }}
             className="rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden"
           >
-            <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between text-[11px] text-slate-500">
-              <span>
-                {filteredCustomers.length > 0
-                  ? `${filteredCustomers.length} konsumen ditemukan`
-                  : "Tidak ada di daftar tersimpan"}
-              </span>
-              {value.trim() && !exactMatch && (
-                <span className="inline-flex items-center gap-1 font-semibold text-blue-600">
-                  <UserPlus size={12} />
-                  Konsumen baru
+            {/* Dedicated Search Bar Inside Customer Picker */}
+            <div className="p-2 border-b border-slate-100 bg-slate-50/80 space-y-1.5">
+              <div className="relative flex items-center">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 text-slate-400"
+                />
+                <input
+                  ref={dropdownSearchRef}
+                  type="text"
+                  value={dropdownSearch}
+                  onChange={(e) => setDropdownSearch(e.target.value)}
+                  onKeyDown={handleNavigationKeyDown}
+                  placeholder="Cari nama, no. HP, atau alamat..."
+                  className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                />
+                {dropdownSearch && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setDropdownSearch("");
+                      dropdownSearchRef.current?.focus();
+                    }}
+                    className="absolute right-1.5 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    aria-label="Bersihkan pencarian konsumen"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
+              <div className="px-1 flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  {filteredCustomers.length > 0
+                    ? `${filteredCustomers.length} konsumen ditemukan`
+                    : "Tidak ada di daftar tersimpan"}
                 </span>
-              )}
+                {activeQuery && !exactMatch && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-blue-600">
+                    <UserPlus size={12} />
+                    Konsumen baru
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="max-h-56 overflow-y-auto py-1">
@@ -271,18 +343,24 @@ export function CustomerSelect({
                     </button>
                   );
                 })
-              ) : (
+              ) : activeQuery ? (
                 <button
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setIsOpen(false)}
+                  onClick={() => selectCustomer(activeQuery)}
                   className="w-full px-3 py-2.5 text-left text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
                 >
                   <UserPlus size={14} className="text-blue-600 shrink-0" />
                   <span>
-                    Gunakan nama <strong className="text-slate-900">"{value.trim()}"</strong> sebagai konsumen baru
+                    Gunakan nama{" "}
+                    <strong className="text-slate-900">"{activeQuery}"</strong>{" "}
+                    sebagai konsumen baru
                   </span>
                 </button>
+              ) : (
+                <div className="px-3 py-4 text-center text-xs text-slate-500">
+                  Belum ada data konsumen tersimpan. Ketik nama untuk membuat baru.
+                </div>
               )}
             </div>
           </div>,
