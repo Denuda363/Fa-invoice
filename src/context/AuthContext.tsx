@@ -20,6 +20,7 @@ import {
   apiFetch,
   getPreferredAuthToken,
   requestLoginSessionToken,
+  requestLoginSessionTokenDetailed,
   requestWorkspaceSessionToken,
   setAppSessionToken,
 } from "../utils/authSessionBridge";
@@ -30,6 +31,7 @@ const AUTH_DOC_PATH = "appConfig/appAuth";
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_COOLDOWN_MS = 30000;
 const MAX_LOGIN_ACCOUNTS = 50;
+const REDACTED_HASH_SENTINEL = "__SERVER_VERIFIED_HASH_REDACTED__";
 
 const VALID_FEATURE_KEY_SET = new Set<string>(ALL_APP_FEATURE_KEYS);
 
@@ -249,6 +251,16 @@ export interface UpdateLoginAccountInput {
   isActive?: boolean;
 }
 
+export interface LoginAttemptResult {
+  ok: boolean;
+  error?: string;
+  cooldownSeconds?: number;
+  attemptNumber?: number;
+  maxAttempts?: number;
+  remainingAttempts?: number;
+  reason?: "validation" | "credentials" | "inactive" | "rate_limit";
+}
+
 interface AuthContextValue {
   authConfig: AppAuthConfig;
   accounts: AppLoginAccount[];
@@ -272,10 +284,7 @@ interface AuthContextValue {
   openPermissionDeniedModal: (featureLabel: string) => void;
   closePermissionDeniedModal: () => void;
   hasPermission: (feature: AppFeatureKey) => boolean;
-  login: (
-    username: string,
-    password: string
-  ) => Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }>;
+  login: (username: string, password: string) => Promise<LoginAttemptResult>;
   verifySuperuserSession: (
     username: string,
     password: string
@@ -689,7 +698,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (
     username: string,
     password: string
-  ): Promise<{ ok: boolean; error?: string; cooldownSeconds?: number }> => {
+  ): Promise<LoginAttemptResult> => {
     const now = Date.now();
     if (cooldownUntilRef.current > now) {
       const secs = Math.ceil((cooldownUntilRef.current - now) / 1000);
@@ -707,13 +716,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         ok: false,
         cooldownSeconds: secs,
+        attemptNumber: MAX_LOGIN_ATTEMPTS,
+        maxAttempts: MAX_LOGIN_ATTEMPTS,
+        remainingAttempts: 0,
+        reason: "rate_limit",
         error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${secs} detik.`,
       };
     }
 
     const cleanUser = username.trim();
     if (!cleanUser || !password) {
-      return { ok: false, error: "Username dan password wajib diisi." };
+      return {
+        ok: false,
+        reason: "validation",
+        error: !cleanUser && !password
+          ? "Username dan password wajib diisi sebelum masuk."
+          : !cleanUser
+          ? "Username belum diisi. Masukkan username Anda."
+          : "Password belum diisi. Masukkan kata sandi Anda.",
+      };
     }
 
     const cfg = authConfigRef.current;
@@ -721,24 +742,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (acc) => acc.username.trim().toLowerCase() === cleanUser.toLowerCase()
     );
 
-    const passwordMatches = matched
-      ? await verifyAppLoginPassword(password, matched.passwordSalt, matched.passwordHash)
-      : false;
+    const isRedactedHash = matched?.passwordHash === REDACTED_HASH_SENTINEL;
+    let passwordMatches = false;
+    let serverAuthResult: Awaited<ReturnType<typeof requestLoginSessionTokenDetailed>> | null = null;
+
+    if (matched && isRedactedHash) {
+      serverAuthResult = await requestLoginSessionTokenDetailed(matched.username, password);
+      passwordMatches = serverAuthResult.ok;
+      if (serverAuthResult.status === 429 && serverAuthResult.cooldownSeconds) {
+        cooldownUntilRef.current = Date.now() + serverAuthResult.cooldownSeconds * 1000;
+        failedAttemptsRef.current = 0;
+        return {
+          ok: false,
+          cooldownSeconds: serverAuthResult.cooldownSeconds,
+          attemptNumber: MAX_LOGIN_ATTEMPTS,
+          maxAttempts: MAX_LOGIN_ATTEMPTS,
+          remainingAttempts: 0,
+          reason: "rate_limit",
+          error:
+            serverAuthResult.error ||
+            `Terlalu banyak percobaan login gagal. Coba lagi dalam ${serverAuthResult.cooldownSeconds} detik.`,
+        };
+      }
+      if (serverAuthResult.status === 403 && !matched.isActive) {
+        // handled below by inactive check
+      }
+    } else if (matched) {
+      passwordMatches = await verifyAppLoginPassword(
+        password,
+        matched.passwordSalt,
+        matched.passwordHash
+      );
+    }
 
     if (!matched || !passwordMatches) {
       failedAttemptsRef.current += 1;
+      const currentAttempt = failedAttemptsRef.current;
       void logActivity({
         category: "AUTH",
         action: "LOGIN_FAILED",
         title: "Percobaan Login Gagal",
-        description: `Username "${cleanUser}" gagal masuk (kredensial tidak cocok, percobaan ke-${failedAttemptsRef.current}/${MAX_LOGIN_ATTEMPTS}).`,
+        description: `Username "${cleanUser}" gagal masuk (kredensial tidak cocok, percobaan ke-${currentAttempt}/${MAX_LOGIN_ATTEMPTS}).`,
         actorOverride: {
           username: cleanUser.slice(0, 80),
           displayName: "",
           role: "guest",
         },
       });
-      if (failedAttemptsRef.current >= MAX_LOGIN_ATTEMPTS) {
+      if (currentAttempt >= MAX_LOGIN_ATTEMPTS) {
         cooldownUntilRef.current = Date.now() + LOGIN_COOLDOWN_MS;
         failedAttemptsRef.current = 0;
         const lockSecs = Math.ceil(LOGIN_COOLDOWN_MS / 1000);
@@ -756,12 +807,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return {
           ok: false,
           cooldownSeconds: lockSecs,
-          error: "Percobaan gagal berulang. Akses ditunda 30 detik demi keamanan.",
+          attemptNumber: MAX_LOGIN_ATTEMPTS,
+          maxAttempts: MAX_LOGIN_ATTEMPTS,
+          remainingAttempts: 0,
+          reason: "rate_limit",
+          error: `Percobaan ke-${MAX_LOGIN_ATTEMPTS} gagal. Akses ditunda ${lockSecs} detik demi keamanan.`,
         };
       }
       return {
         ok: false,
-        error: "Username atau password tidak sesuai.",
+        attemptNumber: currentAttempt,
+        maxAttempts: MAX_LOGIN_ATTEMPTS,
+        remainingAttempts: Math.max(0, MAX_LOGIN_ATTEMPTS - currentAttempt),
+        reason: "credentials",
+        error: serverAuthResult?.error || "Username atau password tidak sesuai.",
       };
     }
 
@@ -780,6 +839,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       return {
         ok: false,
+        reason: "inactive",
         error: "Akun login ini sedang dinonaktifkan. Hubungi Superuser aplikasi.",
       };
     }
@@ -788,7 +848,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     cooldownUntilRef.current = 0;
 
     // Acquire server-verified HMAC Bearer token in JS memory for privileged backend routes
-    await requestLoginSessionToken(matched.username, password);
+    if (!serverAuthResult?.ok) {
+      await requestLoginSessionToken(matched.username, password);
+    }
 
     const signedInUser: AuthenticatedAppUser = {
       id: matched.id,
@@ -847,9 +909,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const matched = cfg.accounts.find(
       (acc) => acc.username.trim().toLowerCase() === cleanUser.toLowerCase()
     );
-    const passwordMatches = matched
-      ? await verifyAppLoginPassword(password, matched.passwordSalt, matched.passwordHash)
-      : false;
+    const isRedactedHash = matched?.passwordHash === REDACTED_HASH_SENTINEL;
+    let passwordMatches = false;
+    let serverAuthResult: Awaited<ReturnType<typeof requestLoginSessionTokenDetailed>> | null = null;
+
+    if (matched && isRedactedHash) {
+      serverAuthResult = await requestLoginSessionTokenDetailed(matched.username, password);
+      passwordMatches = serverAuthResult.ok;
+      if (serverAuthResult.status === 429 && serverAuthResult.cooldownSeconds) {
+        cooldownUntilRef.current = Date.now() + serverAuthResult.cooldownSeconds * 1000;
+        failedAttemptsRef.current = 0;
+        return {
+          ok: false,
+          cooldownSeconds: serverAuthResult.cooldownSeconds,
+          error:
+            serverAuthResult.error ||
+            `Terlalu banyak percobaan verifikasi gagal. Coba lagi dalam ${serverAuthResult.cooldownSeconds} detik.`,
+        };
+      }
+    } else if (matched) {
+      passwordMatches = await verifyAppLoginPassword(
+        password,
+        matched.passwordSalt,
+        matched.passwordHash
+      );
+    }
 
     if (!matched || !passwordMatches) {
       failedAttemptsRef.current += 1;
@@ -874,7 +958,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           error: "Percobaan gagal berulang. Tunggu 30 detik sebelum mencoba lagi.",
         };
       }
-      return { ok: false, error: "Username atau password tidak sesuai." };
+      return {
+        ok: false,
+        error: serverAuthResult?.error || "Username atau password tidak sesuai.",
+      };
     }
 
     if (matched.role !== "superuser") {
@@ -906,7 +993,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     failedAttemptsRef.current = 0;
     cooldownUntilRef.current = 0;
 
-    await requestLoginSessionToken(matched.username, password);
+    if (!serverAuthResult?.ok) {
+      await requestLoginSessionToken(matched.username, password);
+    }
 
     const signedInUser: AuthenticatedAppUser = {
       id: matched.id,

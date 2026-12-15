@@ -18,6 +18,7 @@ import {
   ALL_APP_FEATURE_KEYS,
   DEFAULT_DEVELOPER_LICENSE_CONFIG,
 } from "./src/utils/licensePricing.ts";
+import { buildServerSecurityAudit } from "./serverSecurityAudit.ts";
 import type {
   ActivationCodeRecord,
   ActivationOrder,
@@ -46,6 +47,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const SESSION_SECRET_CONFIGURED = Boolean(process.env.SESSION_SECRET?.trim());
 const SESSION_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -57,6 +59,9 @@ const DEFAULT_DEV_PIN_HASH =
 const APP_AUTH_ITERATIONS = 50000;
 const APP_AUTH_DOMAIN = "af-faktur::app-login::v1::";
 const SAFE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const REDACTED_HASH_SENTINEL = "__SERVER_VERIFIED_HASH_REDACTED__";
+const REDACTED_SALT_SENTINEL = "__SERVER_SALT__";
+const REDACTED_DEV_PIN_MARKER = "__SERVER_PIN_CONFIGURED__";
 
 interface FirebaseWebConfig {
   projectId: string;
@@ -1146,12 +1151,114 @@ function mergeById<T extends { id: string }>(existing: T[], incoming: T[]): T[] 
 }
 
 // ============================================================================
+// Server-Side Rate Limiting & Sensitive Text Redaction Helpers
+// ============================================================================
+
+interface AuthAttemptBucket {
+  failures: number;
+  windowStart: number;
+  blockedUntil: number;
+}
+
+const AUTH_FAIL_MAX = 5;
+const AUTH_FAIL_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_BLOCK_MS = 60 * 1000;
+const authAttemptBuckets = new Map<string, AuthAttemptBucket>();
+
+const LOG_WINDOW_MS = 60 * 1000;
+const LOG_MAX_PER_WINDOW = 30;
+const publicLogBuckets = new Map<string, { count: number; windowStart: number }>();
+
+function getClientIp(req: Request): string {
+  const ip = typeof req.ip === "string" ? req.ip.trim() : "";
+  return ip || req.socket?.remoteAddress || "unknown";
+}
+
+function getAuthCooldownSeconds(bucketKey: string): number {
+  const bucket = authAttemptBuckets.get(bucketKey);
+  if (!bucket) return 0;
+  const now = Date.now();
+  if (bucket.blockedUntil > now) {
+    return Math.ceil((bucket.blockedUntil - now) / 1000);
+  }
+  return 0;
+}
+
+function recordAuthFailure(bucketKey: string): number {
+  const now = Date.now();
+  let bucket = authAttemptBuckets.get(bucketKey);
+  if (!bucket || now - bucket.windowStart > AUTH_FAIL_WINDOW_MS) {
+    bucket = { failures: 0, windowStart: now, blockedUntil: 0 };
+  }
+  bucket.failures += 1;
+  if (bucket.failures >= AUTH_FAIL_MAX) {
+    bucket.blockedUntil = now + AUTH_BLOCK_MS;
+    bucket.failures = 0;
+  }
+  authAttemptBuckets.set(bucketKey, bucket);
+  if (authAttemptBuckets.size > 5000) {
+    for (const [k, v] of authAttemptBuckets.entries()) {
+      if (now - v.windowStart > AUTH_FAIL_WINDOW_MS && v.blockedUntil < now) {
+        authAttemptBuckets.delete(k);
+      }
+    }
+  }
+  return bucket.blockedUntil > now ? Math.ceil((bucket.blockedUntil - now) / 1000) : 0;
+}
+
+function clearAuthFailures(bucketKey: string): void {
+  authAttemptBuckets.delete(bucketKey);
+}
+
+function allowPublicLogWrite(req: Request): boolean {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const bucket = publicLogBuckets.get(ip);
+  if (!bucket || now - bucket.windowStart > LOG_WINDOW_MS) {
+    publicLogBuckets.set(ip, { count: 1, windowStart: now });
+    if (publicLogBuckets.size > 5000) {
+      for (const [k, v] of publicLogBuckets.entries()) {
+        if (now - v.windowStart > LOG_WINDOW_MS) publicLogBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+  if (bucket.count >= LOG_MAX_PER_WINDOW) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+function sanitizeSensitiveLogText(raw: unknown, maxLen: number): string {
+  const str = String(raw ?? "").slice(0, maxLen * 2);
+  return str
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(
+      /(password|pin|token|secret|authorization|service_role|apikey)\s*[:=]\s*["']?[^"'\s,}&]+["']?/gi,
+      "$1=[REDACTED]"
+    )
+    .slice(0, maxLen);
+}
+
+// ============================================================================
 // Express App Setup
 // ============================================================================
 
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  app.set("trust proxy", 1);
+
+  // Safe HTTP security headers (preserves iframe compatibility for studio previews)
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
+    next();
+  });
+
   app.use(express.json({ limit: "15mb" }));
 
   // 1. Session Token Verification & Issuance
@@ -1163,8 +1270,20 @@ async function startServer() {
         password?: string;
         pin?: string;
       };
+      const clientIp = getClientIp(req);
 
       if (mode === "developer") {
+        const devBucket = `dev:${clientIp}`;
+        const devWaitSecs = getAuthCooldownSeconds(devBucket);
+        if (devWaitSecs > 0) {
+          res.status(429).json({
+            ok: false,
+            cooldownSeconds: devWaitSecs,
+            error: `Terlalu banyak percobaan PIN gagal. Coba lagi dalam ${devWaitSecs} detik.`,
+          });
+          return;
+        }
+
         const cleanPin = typeof pin === "string" ? pin.trim() : "";
         if (!cleanPin) {
           res.status(400).json({ ok: false, error: "PIN Developer wajib diisi." });
@@ -1177,9 +1296,19 @@ async function startServer() {
             : DEFAULT_DEV_PIN_HASH;
         const candidate = hashPbkdf2Sha256(cleanPin, DEV_GATE_SALT, DEV_GATE_ITERATIONS);
         if (!constantTimeHexEqual(candidate, expected)) {
+          const blockedSecs = recordAuthFailure(devBucket);
+          if (blockedSecs > 0) {
+            res.status(429).json({
+              ok: false,
+              cooldownSeconds: blockedSecs,
+              error: `Terlalu banyak percobaan PIN gagal. Akses ditunda ${blockedSecs} detik demi keamanan.`,
+            });
+            return;
+          }
           res.status(401).json({ ok: false, error: "PIN Developer tidak valid." });
           return;
         }
+        clearAuthFailures(devBucket);
         const token = signSessionToken({
           sub: "developer",
           username: "developer",
@@ -1221,10 +1350,30 @@ async function startServer() {
           return;
         }
 
+        const loginBucket = `login:${clientIp}`;
+        const loginWaitSecs = getAuthCooldownSeconds(loginBucket);
+        if (loginWaitSecs > 0) {
+          res.status(429).json({
+            ok: false,
+            cooldownSeconds: loginWaitSecs,
+            error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${loginWaitSecs} detik.`,
+          });
+          return;
+        }
+
         const matched = (authCfg?.accounts || []).find(
           (acc) => acc.username.trim().toLowerCase() === cleanUser
         );
         if (!matched) {
+          const blockedSecs = recordAuthFailure(loginBucket);
+          if (blockedSecs > 0) {
+            res.status(429).json({
+              ok: false,
+              cooldownSeconds: blockedSecs,
+              error: `Percobaan gagal berulang. Akses ditunda ${blockedSecs} detik demi keamanan.`,
+            });
+            return;
+          }
           res.status(401).json({ ok: false, error: "Username atau password tidak sesuai." });
           return;
         }
@@ -1242,10 +1391,20 @@ async function startServer() {
           APP_AUTH_ITERATIONS
         );
         if (!constantTimeHexEqual(derived, matched.passwordHash)) {
+          const blockedSecs = recordAuthFailure(loginBucket);
+          if (blockedSecs > 0) {
+            res.status(429).json({
+              ok: false,
+              cooldownSeconds: blockedSecs,
+              error: `Percobaan gagal berulang. Akses ditunda ${blockedSecs} detik demi keamanan.`,
+            });
+            return;
+          }
           res.status(401).json({ ok: false, error: "Username atau password tidak sesuai." });
           return;
         }
 
+        clearAuthFailures(loginBucket);
         const token = signSessionToken({
           sub: matched.id,
           username: matched.username,
@@ -2151,7 +2310,7 @@ async function startServer() {
   });
 
   // App Auth Config
-  app.get("/api/supabase/auth-config", async (_req: Request, res: Response) => {
+  app.get("/api/supabase/auth-config", async (req: Request, res: Response) => {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       res.status(503).json({ ok: false, error: "Supabase belum dikonfigurasi." });
@@ -2165,7 +2324,35 @@ async function startServer() {
         .eq("id", "appAuth")
         .maybeSingle();
       if (error) throw error;
-      res.json({ config: data?.data || null });
+
+      const rawCfg = (data?.data || null) as AppAuthConfig | null;
+      if (!rawCfg) {
+        res.json({ config: null });
+        return;
+      }
+
+      const token = verifySessionToken(req);
+      const isPrivilegedCaller =
+        token?.role === "superuser" || token?.role === "developer";
+
+      if (rawCfg.enabled && !isPrivilegedCaller) {
+        const redactedConfig: AppAuthConfig = {
+          ...rawCfg,
+          passwordHash: rawCfg.passwordHash ? REDACTED_HASH_SENTINEL : null,
+          passwordSalt: rawCfg.passwordSalt ? REDACTED_SALT_SENTINEL : null,
+          accounts: Array.isArray(rawCfg.accounts)
+            ? rawCfg.accounts.map((acc) => ({
+                ...acc,
+                passwordHash: REDACTED_HASH_SENTINEL,
+                passwordSalt: REDACTED_SALT_SENTINEL,
+              }))
+            : [],
+        };
+        res.json({ config: redactedConfig });
+        return;
+      }
+
+      res.json({ config: rawCfg });
     } catch (err) {
       console.error("GET /api/supabase/auth-config error:", err);
       res.status(500).json({ ok: false, error: "Gagal membaca konfigurasi login dari Supabase." });
@@ -2375,6 +2562,37 @@ async function startServer() {
       }
     }
 
+    // Restore persisted hashes whenever incoming accounts carry server-redacted sentinels
+    const prevById = new Map(prevAccounts.map((a) => [a.id, a]));
+    const resolvedAccounts = [];
+    for (const acc of config.accounts) {
+      const prevAcc = prevById.get(acc.id);
+      const usesRedactedHash = acc.passwordHash === REDACTED_HASH_SENTINEL;
+      const usesRedactedSalt = acc.passwordSalt === REDACTED_SALT_SENTINEL;
+      if (usesRedactedHash || usesRedactedSalt) {
+        if (!prevAcc) {
+          res.status(400).json({
+            ok: false,
+            error: `Akun baru "${acc.username}" wajib memiliki hash kata sandi yang valid.`,
+          });
+          return;
+        }
+        resolvedAccounts.push({
+          ...acc,
+          passwordHash: usesRedactedHash ? prevAcc.passwordHash : acc.passwordHash,
+          passwordSalt: usesRedactedSalt ? prevAcc.passwordSalt : acc.passwordSalt,
+        });
+      } else {
+        resolvedAccounts.push(acc);
+      }
+    }
+
+    const primaryAccount =
+      resolvedAccounts.find((a) => a.isActive && a.role === "superuser") ||
+      resolvedAccounts.find((a) => a.isActive) ||
+      resolvedAccounts[0] ||
+      null;
+
     const rawTimeoutSecs = Number(
       (config as { idleTimeoutSeconds?: unknown }).idleTimeoutSeconds ?? 0
     );
@@ -2393,6 +2611,10 @@ async function startServer() {
         : 0;
     const sanitizedConfig: AppAuthConfig = {
       ...config,
+      accounts: resolvedAccounts,
+      username: primaryAccount ? primaryAccount.username : "",
+      passwordHash: primaryAccount ? primaryAccount.passwordHash : null,
+      passwordSalt: primaryAccount ? primaryAccount.passwordSalt : null,
       idleTimeoutMinutes: cleanMinutes,
       idleTimeoutSeconds: cleanSeconds,
     };
@@ -2512,8 +2734,20 @@ async function startServer() {
         );
       }
 
+      const rawLicConfig = (licRow?.data || null) as DeveloperLicenseConfig | null;
+      const maskedLicConfig =
+        rawLicConfig && token?.role !== "developer"
+          ? {
+              ...rawLicConfig,
+              customPinHash:
+                rawLicConfig.customPinHash && rawLicConfig.customPinHash.trim()
+                  ? REDACTED_DEV_PIN_MARKER
+                  : null,
+            }
+          : rawLicConfig;
+
       res.json({
-        config: licRow?.data || null,
+        config: maskedLicConfig,
         myOrders,
         issuedCodeStatuses,
         activationCodes,
@@ -2543,9 +2777,18 @@ async function startServer() {
     }
 
     try {
+      let configToSave = config;
+      if (config.customPinHash === REDACTED_DEV_PIN_MARKER) {
+        const existingLic = await getAuthoritativeLicenseConfig("supabase");
+        configToSave = {
+          ...config,
+          customPinHash: existingLic?.customPinHash || null,
+        };
+      }
+
       const { error } = await supabase.from("app_config").upsert({
         id: "developerLicense",
-        data: config,
+        data: configToSave,
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
@@ -3210,6 +3453,11 @@ async function startServer() {
   });
 
   app.post("/api/supabase/activity-logs", async (req: Request, res: Response) => {
+    if (!allowPublicLogWrite(req)) {
+      res.status(429).json({ ok: false, error: "Terlalu banyak permintaan log. Coba sesaat lagi." });
+      return;
+    }
+
     const token = verifySessionToken(req);
     const entry = req.body as ActivityLogEntry;
     if (!entry || !entry.id || !entry.title || !entry.actorUsername) {
@@ -3315,20 +3563,20 @@ async function startServer() {
       source: safeSource,
       severity: safeSeverity,
       status: safeStatus,
-      error_name: String(entry.errorName || "Error").slice(0, 120),
-      message: String(entry.message || "Unknown error").slice(0, 1000),
-      stack_trace: String(entry.stackTrace || "").slice(0, 5000),
-      component_stack: String(entry.componentStack || "").slice(0, 2500),
-      page_url: String(entry.pageUrl || "").slice(0, 500),
+      error_name: sanitizeSensitiveLogText(entry.errorName || "Error", 120),
+      message: sanitizeSensitiveLogText(entry.message || "Unknown error", 1000),
+      stack_trace: sanitizeSensitiveLogText(entry.stackTrace || "", 5000),
+      component_stack: sanitizeSensitiveLogText(entry.componentStack || "", 2500),
+      page_url: sanitizeSensitiveLogText(entry.pageUrl || "", 500),
       route_view: String(entry.routeView || "").slice(0, 120),
       database_provider: entry.databaseProvider === "supabase" ? "supabase" : "firebase",
       actor_username: String(entry.actorUsername || "").slice(0, 80),
       actor_role: String(entry.actorRole || "").slice(0, 40),
       user_agent: String(entry.userAgent || "").slice(0, 400),
       viewport: String(entry.viewport || "").slice(0, 80),
-      extra_data: String(entry.extraData || "").slice(0, 3000),
-      breadcrumbs: String(entry.breadcrumbs || "").slice(0, 2000),
-      troubleshooting_hint: String(entry.troubleshootingHint || "").slice(0, 1000),
+      extra_data: sanitizeSensitiveLogText(entry.extraData || "", 3000),
+      breadcrumbs: sanitizeSensitiveLogText(entry.breadcrumbs || "", 2000),
+      troubleshooting_hint: sanitizeSensitiveLogText(entry.troubleshootingHint || "", 1000),
       fingerprint: String(entry.fingerprint || entry.id || "err").slice(0, 120),
       occurrence_count: Math.min(
         1000000,
@@ -3446,6 +3694,11 @@ async function startServer() {
   });
 
   app.post("/api/supabase/error-logs", async (req: Request, res: Response) => {
+    if (!allowPublicLogWrite(req)) {
+      res.status(429).json({ ok: false, error: "Batas pengiriman log error tercapai. Tunggu 1 menit." });
+      return;
+    }
+
     const entry = req.body as ErrorLogEntry;
     if (!entry || !entry.id || !entry.message) {
       res.status(400).json({ ok: false, error: "Format entri log error tidak valid." });
@@ -3597,6 +3850,45 @@ async function startServer() {
     } catch (err) {
       console.error("DELETE /api/supabase/error-logs error:", err);
       res.status(500).json({ ok: false, error: "Gagal membersihkan log error." });
+    }
+  });
+
+  // ============================================================================
+  // Developer Comprehensive Security Audit Endpoint
+  // ============================================================================
+
+  app.get("/api/developer/security-audit", async (req: Request, res: Response) => {
+    const devToken = requireDeveloperToken(req, res);
+    if (!devToken) return;
+
+    try {
+      const engine = await getActiveEngineConfig();
+      const [authCfg, licenseCfg] = await Promise.all([
+        getAuthoritativeAppAuth(engine.activeProvider),
+        getAuthoritativeLicenseConfig(engine.activeProvider),
+      ]);
+      const envCfg = getSupabaseEnvConfig();
+      const supabaseAdmin = getSupabaseAdmin();
+
+      const report = buildServerSecurityAudit({
+        rootDir: __dirname,
+        activeProvider: engine.activeProvider,
+        firebaseProjectId: firebaseConfig.projectId,
+        authCfg,
+        licenseCfg,
+        sessionSecretConfigured: SESSION_SECRET_CONFIGURED,
+        trustProxyEnabled: Boolean(app.get("trust proxy")),
+        supabaseConfigured: Boolean(supabaseAdmin),
+        supabasePgConfigured: Boolean(envCfg.dbUrl),
+      });
+
+      res.json({ ok: true, report });
+    } catch (err) {
+      console.error("GET /api/developer/security-audit error:", err);
+      res.status(500).json({
+        ok: false,
+        error: "Gagal menjalankan pemindaian audit keamanan pada server.",
+      });
     }
   });
 

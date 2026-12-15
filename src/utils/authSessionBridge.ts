@@ -116,43 +116,87 @@ export async function requestWorkspaceSessionToken(): Promise<string | null> {
   return null;
 }
 
-export async function requestLoginSessionToken(
+export interface SessionAuthAttemptResult {
+  ok: boolean;
+  token: string | null;
+  status?: number;
+  error?: string;
+  cooldownSeconds?: number;
+}
+
+export async function requestLoginSessionTokenDetailed(
   username: string,
   password: string
-): Promise<string | null> {
+): Promise<SessionAuthAttemptResult> {
   try {
     const res = await runFetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "login", username, password }),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean; token?: string };
-    if (data.ok && data.token) {
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      error?: string;
+      cooldownSeconds?: number;
+    };
+    if (res.ok && data.ok && data.token) {
       setAppSessionToken(data.token);
-      return data.token;
+      return { ok: true, token: data.token, status: res.status };
     }
+    return {
+      ok: false,
+      token: null,
+      status: res.status,
+      error: data.error,
+      cooldownSeconds: data.cooldownSeconds,
+    };
   } catch {
-    // ignore transient error
+    return { ok: false, token: null };
   }
-  return null;
 }
 
-export async function requestDeveloperSessionToken(pin: string): Promise<string | null> {
+export async function requestLoginSessionToken(
+  username: string,
+  password: string
+): Promise<string | null> {
+  const result = await requestLoginSessionTokenDetailed(username, password);
+  return result.token;
+}
+
+export async function requestDeveloperSessionTokenDetailed(
+  pin: string
+): Promise<SessionAuthAttemptResult> {
   try {
     const res = await runFetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "developer", pin }),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean; token?: string };
-    if (data.ok && data.token) {
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      error?: string;
+      cooldownSeconds?: number;
+    };
+    if (res.ok && data.ok && data.token) {
       setDeveloperSessionToken(data.token);
-      return data.token;
+      return { ok: true, token: data.token, status: res.status };
     }
+    return {
+      ok: false,
+      token: null,
+      status: res.status,
+      error: data.error,
+      cooldownSeconds: data.cooldownSeconds,
+    };
   } catch {
-    // ignore transient error
+    return { ok: false, token: null };
   }
-  return null;
 }
+
+export async function requestDeveloperSessionToken(pin: string): Promise<string | null> {
+  const result = await requestDeveloperSessionTokenDetailed(pin);
+  return result.token;
+}
+

@@ -479,3 +479,65 @@ export interface ErrorLogEntry {
   createdAt: string;
   lastOccurredAt: string;
 }
+
+export type SecuritySeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+export type SecurityFindingStatus = "VULNERABLE" | "WARNING" | "SECURE";
+export type SecurityDomain =
+  | "AUTH"
+  | "DATABASE"
+  | "API_TRANSPORT"
+  | "CLIENT_INPUT"
+  | "HEADERS_INFRA"
+  | "DEPENDENCIES";
+export type SecurityAuditQuickAction =
+  | "dev-pin"
+  | "dev-errors"
+  | "app-security"
+  | "database-settings"
+  | "none";
+
+export interface SecurityAuditFinding {
+  id: string;
+  title: string;
+  domain: SecurityDomain;
+  domainLabel: string;
+  severity: SecuritySeverity;
+  status: SecurityFindingStatus;
+  location: string;
+  summary: string;
+  detailAnalysis: string;
+  riskImpact: string;
+  evidence: string;
+  remediationSteps: string[];
+  snippetLabel?: string;
+  snippetCode?: string;
+  quickAction?: SecurityAuditQuickAction;
+  quickActionLabel?: string;
+}
+
+export interface SecurityAuditReport {
+  scannedAt: string;
+  overallScore: number;
+  grade: "A" | "B" | "C" | "D" | "F";
+  activeProvider: DatabaseProvider;
+  environment: {
+    nodeEnv: string;
+    sessionSecretConfigured: boolean;
+    trustProxyEnabled: boolean;
+    supabaseConfigured: boolean;
+    supabasePgConfigured: boolean;
+    firebaseProjectId: string;
+  };
+  counts: {
+    total: number;
+    vulnerable: number;
+    warning: number;
+    secure: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
+  findings: SecurityAuditFinding[];
+}
+

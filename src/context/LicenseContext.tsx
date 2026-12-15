@@ -29,8 +29,11 @@ import {
 import {
   apiFetch,
   requestDeveloperSessionToken,
+  requestDeveloperSessionTokenDetailed,
   setDeveloperSessionToken,
 } from "../utils/authSessionBridge";
+
+const REDACTED_DEV_PIN_MARKER = "__SERVER_PIN_CONFIGURED__";
 import {
   generateActivationCodeString,
   hashDeveloperPin,
@@ -698,7 +701,34 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return { ok: false, error: "Masukkan PIN Developer terlebih dahulu." };
     }
 
-    const valid = await verifyDeveloperPin(cleanPin, configRef.current.customPinHash);
+    const pinHash = configRef.current.customPinHash;
+    const mustVerifyOnServer =
+      pinHash === REDACTED_DEV_PIN_MARKER || activeProviderRef.current === "supabase";
+
+    let valid = false;
+    let serverRes: Awaited<ReturnType<typeof requestDeveloperSessionTokenDetailed>> | null = null;
+
+    if (mustVerifyOnServer) {
+      serverRes = await requestDeveloperSessionTokenDetailed(cleanPin);
+      if (serverRes.status === 429 && serverRes.cooldownSeconds) {
+        pinCooldownUntilRef.current = Date.now() + serverRes.cooldownSeconds * 1000;
+        failedPinAttemptsRef.current = 0;
+        return {
+          ok: false,
+          cooldownSeconds: serverRes.cooldownSeconds,
+          error:
+            serverRes.error ||
+            `Terlalu banyak percobaan gagal. Coba lagi dalam ${serverRes.cooldownSeconds} detik.`,
+        };
+      }
+      valid = serverRes.ok;
+      if (!valid && serverRes.status === undefined && pinHash !== REDACTED_DEV_PIN_MARKER) {
+        valid = await verifyDeveloperPin(cleanPin, pinHash);
+      }
+    } else {
+      valid = await verifyDeveloperPin(cleanPin, pinHash);
+    }
+
     if (!valid) {
       failedPinAttemptsRef.current += 1;
       if (failedPinAttemptsRef.current >= MAX_PIN_ATTEMPTS) {
@@ -712,12 +742,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       return {
         ok: false,
-        error: "PIN Developer tidak valid.",
+        error: serverRes?.error || "PIN Developer tidak valid.",
       };
     }
 
     setDeveloperActivitySuppressed(true);
-    await requestDeveloperSessionToken(cleanPin);
+    if (!serverRes?.ok) {
+      await requestDeveloperSessionToken(cleanPin);
+    }
     failedPinAttemptsRef.current = 0;
     pinCooldownUntilRef.current = 0;
     setIsDeveloperUnlocked(true);

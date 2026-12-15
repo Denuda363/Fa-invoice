@@ -121,6 +121,15 @@ function AppContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [openDeveloperGate]);
 
+  useEffect(() => {
+    const onNavigate = (e: Event) => {
+      const target = (e as CustomEvent<ViewState>).detail;
+      if (target) setView(target);
+    };
+    window.addEventListener("af_faktur_navigate_view", onNavigate);
+    return () => window.removeEventListener("af_faktur_navigate_view", onNavigate);
+  }, []);
+
   const companyName = store.companyProfile?.name || "AF Faktur";
   const companyTagline = store.companyProfile?.tagline || "Manajemen Faktur";
   const companyIcon = store.companyProfile?.iconUrl || "";

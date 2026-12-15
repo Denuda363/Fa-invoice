@@ -32,6 +32,7 @@ import {
   ArrowDown,
   Crown,
   Bug,
+  ShieldAlert,
 } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import { useLicense } from "../context/LicenseContext";
@@ -44,6 +45,7 @@ import {
   DurationUnit,
   GlobalPromoConfig,
   LockMode,
+  SecurityAuditQuickAction,
 } from "../types";
 import {
   APP_FEATURE_CATALOG,
@@ -61,9 +63,10 @@ import {
 import { normalizeActivationCode } from "../utils/developerCrypto";
 import { formatCurrency } from "../utils";
 import { DeveloperErrorLogPanel } from "./DeveloperErrorLogPanel";
+import { DeveloperSecurityAuditPanel } from "./DeveloperSecurityAuditPanel";
 import { fetchAllErrorLogs, onErrorLogsChanged } from "../utils/errorLogger";
 
-type DevTab = "lock" | "orders" | "codes" | "pricing" | "contact" | "errors";
+type DevTab = "lock" | "orders" | "codes" | "pricing" | "contact" | "errors" | "security";
 
 export function DeveloperModeModal() {
   const {
@@ -97,6 +100,7 @@ export function DeveloperModeModal() {
 
   const [activeTab, setActiveTab] = useState<DevTab>("lock");
   const [openErrorCount, setOpenErrorCount] = useState(0);
+  const [securityIssueCount, setSecurityIssueCount] = useState(0);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -181,6 +185,21 @@ export function DeveloperModeModal() {
     window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 4500);
+  };
+
+  const handleSecurityQuickAction = (action: SecurityAuditQuickAction) => {
+    if (action === "dev-pin") {
+      setActiveTab("contact");
+      return;
+    }
+    if (action === "dev-errors") {
+      setActiveTab("errors");
+      return;
+    }
+    if (action === "app-security" || action === "database-settings") {
+      window.dispatchEvent(new CustomEvent("af_faktur_navigate_view", { detail: "SETTINGS" }));
+      closeDeveloperConsole();
+    }
   };
 
   const copyText = async (text: string, id: string) => {
@@ -781,6 +800,12 @@ export function DeveloperModeModal() {
               icon: Bug,
               badge: openErrorCount,
             },
+            {
+              id: "security" as DevTab,
+              label: "Audit Keamanan",
+              icon: ShieldAlert,
+              badge: securityIssueCount,
+            },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -800,7 +825,7 @@ export function DeveloperModeModal() {
                 {tab.badge > 0 && (
                   <span
                     className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-                      tab.id === "errors"
+                      tab.id === "errors" || tab.id === "security"
                         ? "bg-rose-500 text-white"
                         : "bg-amber-500 text-slate-950"
                     }`}
@@ -2810,6 +2835,15 @@ export function DeveloperModeModal() {
             <DeveloperErrorLogPanel
               onNotify={notify}
               onOpenCountChange={setOpenErrorCount}
+            />
+          )}
+
+          {/* TAB 7: COMPREHENSIVE SECURITY VULNERABILITY AUDIT */}
+          {activeTab === "security" && (
+            <DeveloperSecurityAuditPanel
+              onNotify={notify}
+              onQuickAction={handleSecurityQuickAction}
+              onIssueCountChange={setSecurityIssueCount}
             />
           )}
         </div>
