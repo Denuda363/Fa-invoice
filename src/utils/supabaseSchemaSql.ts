@@ -110,7 +110,7 @@ ALTER TABLE public.activation_orders ENABLE ROW LEVEL SECURITY;`,
     description: "Menyimpan seluruh catatan audit aktivitas pengguna dan transfer file.",
     ddl: `CREATE TABLE IF NOT EXISTS public.activity_logs (
   id TEXT PRIMARY KEY,
-  category TEXT NOT NULL CHECK (category IN ('AUTH', 'INVOICE', 'PAYMENT', 'CUSTOMER', 'ACCOUNT', 'SETTINGS', 'DATA')),
+  category TEXT NOT NULL CHECK (category IN ('AUTH', 'INVOICE', 'PAYMENT', 'CUSTOMER', 'ACCOUNT', 'SETTINGS', 'DATA', 'REPORT')),
   action TEXT NOT NULL,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',

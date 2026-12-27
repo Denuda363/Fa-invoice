@@ -1166,7 +1166,7 @@ const AUTH_BLOCK_MS = 60 * 1000;
 const authAttemptBuckets = new Map<string, AuthAttemptBucket>();
 
 const LOG_WINDOW_MS = 60 * 1000;
-const LOG_MAX_PER_WINDOW = 30;
+const LOG_MAX_PER_WINDOW = 150;
 const publicLogBuckets = new Map<string, { count: number; windowStart: number }>();
 
 function getClientIp(req: Request): string {

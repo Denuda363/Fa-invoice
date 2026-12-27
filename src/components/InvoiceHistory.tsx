@@ -399,6 +399,13 @@ export function InvoiceHistory({
     setEditDate(inv.date);
     setEditDueDate(inv.dueDate);
     setEditTotalAmount(inv.totalAmount);
+    void logActivity({
+      category: "INVOICE",
+      action: "OPEN_INVOICE_EDIT",
+      title: `Membuka Edit Faktur ${inv.invoiceNumber}`,
+      description: `Membuka form edit untuk faktur ${inv.invoiceNumber} milik ${inv.customerName}.`,
+      targetId: inv.id,
+    });
   };
 
   const handleSaveEdit = (id: string) => {

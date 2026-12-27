@@ -597,7 +597,18 @@ export function Settings({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  if (activeTab !== tab.id) {
+                    setActiveTab(tab.id);
+                    void logActivity({
+                      category: "SETTINGS",
+                      action: "SETTINGS_TAB_OPENED",
+                      title: `Membuka Tab Pengaturan: ${tab.label}`,
+                      description: `Berpindah ke tab pengaturan "${tab.label}".`,
+                      targetId: tab.id,
+                    });
+                  }
+                }}
                 className={`inline-flex items-center justify-center gap-2 px-3.5 py-2.5 min-h-[42px] rounded-lg text-xs sm:text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 flex-1 sm:flex-initial ${
                   isActive
                     ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white border-b-[3px] border-blue-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_4px_10px_-2px_rgba(37,99,235,0.35)] -translate-y-0.5"

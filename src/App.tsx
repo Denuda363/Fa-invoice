@@ -64,6 +64,23 @@ import {
 } from "lucide-react";
 import { cn } from "./utils";
 import { setErrorLoggerActor, setErrorLoggerView } from "./utils/errorLogger";
+import { logActivity } from "./utils/activityLogger";
+import { ActivityLogCategory } from "./types";
+
+const VIEW_ACTIVITY_META: Record<
+  ViewState,
+  { label: string; category: ActivityLogCategory }
+> = {
+  DASHBOARD: { label: "Dashboard", category: "REPORT" },
+  BULK_INPUT_INVOICE: { label: "Input Faktur", category: "INVOICE" },
+  INVOICE_HISTORY: { label: "Riwayat Faktur", category: "INVOICE" },
+  PAYMENT_HISTORY: { label: "Riwayat Pembayaran", category: "PAYMENT" },
+  CUSTOMERS: { label: "Data Konsumen", category: "CUSTOMER" },
+  INACTIVE_CUSTOMERS: { label: "Konsumen Pasif", category: "CUSTOMER" },
+  REPORTS: { label: "Laporan Jatuh Tempo", category: "REPORT" },
+  ACTIVITY_LOG: { label: "Log Aktivitas", category: "SETTINGS" },
+  SETTINGS: { label: "Pengaturan", category: "SETTINGS" },
+};
 
 function AppContent() {
   const { notifyTransaction } = useNotifications();
@@ -95,6 +112,7 @@ function AppContent() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const isFirstViewMount = useRef(true);
+  const lastLoggedViewRef = useRef<ViewState | null>(null);
   const footerTapCountRef = useRef(0);
   const footerLastTapRef = useRef(0);
 
@@ -136,16 +154,35 @@ function AppContent() {
   const companyTagline = store.companyProfile?.tagline || "Manajemen Faktur";
   const companyIcon = store.companyProfile?.iconUrl || "";
 
-  // Smooth scroll back to top when switching views and track view context for error logs
+  // Smooth scroll back to top when switching views and track view context for error & activity logs
   useEffect(() => {
     setErrorLoggerView(view);
     if (isFirstViewMount.current) {
       isFirstViewMount.current = false;
+      lastLoggedViewRef.current = view;
       return;
     }
     mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [view]);
+    if (
+      !isAuthLoading &&
+      !isFullyLocked &&
+      !shouldShowLoginScreen &&
+      lastLoggedViewRef.current !== view
+    ) {
+      const prev = lastLoggedViewRef.current;
+      lastLoggedViewRef.current = view;
+      const meta = VIEW_ACTIVITY_META[view];
+      const prevLabel = prev ? VIEW_ACTIVITY_META[prev]?.label || prev : "-";
+      void logActivity({
+        category: meta.category,
+        action: "NAVIGATE_VIEW",
+        title: `Membuka Menu ${meta.label}`,
+        description: `Berpindah halaman dari ${prevLabel} ke ${meta.label}.`,
+        targetId: view,
+      });
+    }
+  }, [view, isAuthLoading, isFullyLocked, shouldShowLoginScreen]);
 
   useEffect(() => {
     if (currentUser) {
@@ -239,7 +276,7 @@ function AppContent() {
     <div
       data-theme={activeTheme.id}
       className={cn(
-        "app-3d-shell min-h-screen text-gray-900 flex font-sans pb-24 md:pb-6 transition-colors duration-300",
+        "app-3d-shell min-h-screen text-gray-900 flex font-sans pb-24 md:pb-0 transition-colors duration-300",
         activeTheme.appBg,
         isTopbarMode ? "flex-col" : "flex-col md:flex-row"
       )}
@@ -417,7 +454,7 @@ function AppContent() {
       {(!isTopbarMode || isSidebarOpen) && (
         <aside
           className={cn(
-            "fixed inset-y-0 left-0 z-50 transform border-r flex flex-col transition-all duration-300 ease-in-out md:static md:translate-x-0",
+            "fixed inset-y-0 left-0 z-50 transform border-r flex flex-col transition-all duration-300 ease-in-out md:sticky md:top-0 md:h-screen md:self-start md:shrink-0 md:translate-x-0",
             isSidebarOpen ? "translate-x-0 w-72" : "-translate-x-full",
             isTopbarMode ? "md:hidden" : "",
             !isTopbarMode && (settings.isMinimized ? "md:w-20" : "md:w-72"),
@@ -606,7 +643,7 @@ function AppContent() {
       )}
 
       {/* Main Content Area (Automatically Expands when Sidebar is Minimized) */}
-      <main ref={mainRef} className="flex-1 overflow-y-auto w-full min-w-0 transition-all relative">
+      <main ref={mainRef} className="flex-1 w-full min-w-0 md:pb-6 transition-all relative">
         <RouteProgressSweep view={view} />
         {/* Desktop Top Utility Header for Sidebar Mode (Brand when minimized + Top-Right Notification Bell) */}
         {!isTopbarMode && (
@@ -724,7 +761,16 @@ function AppContent() {
                   invoices={store.invoices}
                   customers={store.customers}
                   onDelete={store.deleteInvoice}
-                  onViewHistory={(invoice) => setHistoryInvoice(invoice)}
+                  onViewHistory={(invoice) => {
+                    setHistoryInvoice(invoice);
+                    void logActivity({
+                      category: "PAYMENT",
+                      action: "VIEW_PAYMENT_HISTORY_MODAL",
+                      title: `Membuka Riwayat Pembayaran ${invoice.invoiceNumber}`,
+                      description: `Melihat daftar cicilan/pembayaran untuk konsumen ${invoice.customerName}.`,
+                      targetId: invoice.id,
+                    });
+                  }}
                   onEdit={store.editInvoice}
                 />
               )
@@ -808,7 +854,16 @@ function AppContent() {
                   invoices={store.invoices}
                   customers={store.customers}
                   companyProfile={store.companyProfile}
-                  onPayFaktur={(invoice) => setPaymentInvoice(invoice)}
+                  onPayFaktur={(invoice) => {
+                    setPaymentInvoice(invoice);
+                    void logActivity({
+                      category: "PAYMENT",
+                      action: "OPEN_PAYMENT_MODAL",
+                      title: `Membuka Form Pembayaran ${invoice.invoiceNumber}`,
+                      description: `Membuka jendela input pembayaran untuk konsumen ${invoice.customerName}.`,
+                      targetId: invoice.id,
+                    });
+                  }}
                   onBulkPay={(payments) => store.addBulkPayments(payments)}
                 />
               )

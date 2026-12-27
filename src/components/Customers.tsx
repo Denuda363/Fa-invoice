@@ -407,7 +407,18 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
         {/* View Switcher Tabs */}
         <div className="flex items-center bg-gray-100 p-1 rounded-xl text-xs sm:text-sm font-semibold self-start sm:self-auto shadow-2xs">
           <button
-            onClick={() => setActiveTab("TABLE")}
+            onClick={() => {
+              if (activeTab !== "TABLE") {
+                setActiveTab("TABLE");
+                void logActivity({
+                  category: "CUSTOMER",
+                  action: "CUSTOMER_TAB_OPENED",
+                  title: "Membuka Tab Master Konsumen",
+                  description: "Berpindah ke tampilan tabel daftar konsumen.",
+                  targetId: "TABLE",
+                });
+              }
+            }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
               activeTab === "TABLE"
                 ? "bg-white text-blue-600 shadow-xs"
@@ -422,8 +433,17 @@ export function Customers({ customers, invoices = [], onAdd, onAddBulk, onUpdate
           </button>
           <button
             onClick={() => {
-              setActiveTab("ANALYTICS");
-              setAnalyticsCustomerId("ALL");
+              if (activeTab !== "ANALYTICS") {
+                setActiveTab("ANALYTICS");
+                setAnalyticsCustomerId("ALL");
+                void logActivity({
+                  category: "CUSTOMER",
+                  action: "CUSTOMER_TAB_OPENED",
+                  title: "Membuka Tab Grafik & Tren Konsumen",
+                  description: "Berpindah ke tampilan analisis grafik dan tren bulanan konsumen.",
+                  targetId: "ANALYTICS",
+                });
+              }
             }}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
               activeTab === "ANALYTICS"
