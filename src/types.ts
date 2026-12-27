@@ -46,6 +46,7 @@ export type ViewState =
   | "BULK_INPUT_INVOICE"
   | "REPORTS"
   | "CUSTOMERS"
+  | "INACTIVE_CUSTOMERS"
   | "SETTINGS"
   | "PAYMENT_HISTORY"
   | "ACTIVITY_LOG";
@@ -540,4 +541,79 @@ export interface SecurityAuditReport {
   };
   findings: SecurityAuditFinding[];
 }
+
+export interface CustomerPurchaseInvoiceSummary {
+  invoiceKey: string;
+  invoiceNumber: string;
+  date: string; // YYYY-MM-DD
+  month: string; // YYYY-MM
+  itemCount: number;
+  qty: number;
+  amount: number;
+}
+
+export interface CustomerPurchaseProductStat {
+  key: string;
+  code: string;
+  name: string;
+  unit: string;
+  qty: number;
+  amount: number;
+  orderCount: number;
+}
+
+export interface CustomerPurchaseSummary {
+  key: string; // normalized lowercase trimmed customer name
+  name: string; // display name
+  firstOrderDate: string; // YYYY-MM-DD
+  lastOrderDate: string; // YYYY-MM-DD
+  totalInvoices: number;
+  totalItems: number;
+  totalQty: number;
+  totalAmount: number;
+  avgOrderValue: number;
+  avgOrderIntervalDays: number | null;
+  monthlyTotals: Record<string, { orders: number; amount: number }>;
+  topProducts: CustomerPurchaseProductStat[];
+  invoices: CustomerPurchaseInvoiceSummary[];
+}
+
+export interface PurchaseReportUploadLog {
+  id: string;
+  fileName: string;
+  sheetName: string;
+  uploadedAt: string;
+  mode: "replace" | "merge";
+  rowCount: number;
+  invoiceCount: number;
+  customerCount: number;
+  minDate: string;
+  maxDate: string;
+}
+
+export interface InactiveCustomerDataset {
+  version: number;
+  updatedAt: string;
+  minDate: string;
+  maxDate: string;
+  totalRows: number;
+  totalInvoices: number;
+  totalAmount: number;
+  uploads: PurchaseReportUploadLog[];
+  customers: CustomerPurchaseSummary[];
+}
+
+export type CustomerFollowUpStatus =
+  | "NONE"
+  | "CONTACTED"
+  | "WAITING_REPLY"
+  | "PROMISED_ORDER"
+  | "LOST";
+
+export interface CustomerFollowUpRecord {
+  status: CustomerFollowUpStatus;
+  note: string;
+  updatedAt: string;
+}
+
 

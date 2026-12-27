@@ -7,6 +7,7 @@ import { InvoiceHistory } from "./components/InvoiceHistory";
 import { BulkInputFaktur } from "./components/BulkInputFaktur";
 import { Reports } from "./components/Reports";
 import { Customers } from "./components/Customers";
+import { InactiveCustomers } from "./components/InactiveCustomers";
 import { Settings } from "./components/Settings";
 import { PaymentModal } from "./components/PaymentModal";
 import { PaymentHistoryModal } from "./components/PaymentHistoryModal";
@@ -50,6 +51,7 @@ import {
   Menu,
   X,
   Users,
+  UserX,
   Settings as SettingsIcon,
   Receipt,
   PanelLeftClose,
@@ -182,6 +184,7 @@ function AppContent() {
     { name: "Riwayat Faktur", id: "INVOICE_HISTORY", icon: Files, featureKey: "INVOICE_HISTORY" },
     { name: "Riwayat Pembayaran", id: "PAYMENT_HISTORY", icon: Receipt, featureKey: "PAYMENT_HISTORY" },
     { name: "Data Konsumen", id: "CUSTOMERS", icon: Users, featureKey: "CUSTOMERS" },
+    { name: "Konsumen Pasif", id: "INACTIVE_CUSTOMERS", icon: UserX, featureKey: "CUSTOMERS" },
     { name: "Laporan Jatuh Tempo", id: "REPORTS", icon: PieChart, featureKey: "REPORTS" },
     ...(isSuperuser
       ? [{ name: "Log Aktivitas", id: "ACTIVITY_LOG" as ViewState, icon: Activity }]
@@ -761,6 +764,20 @@ function AppContent() {
                   onUpdate={store.updateCustomer}
                   onDelete={store.deleteCustomer}
                   onSyncFromInvoices={store.syncCustomersFromInvoices}
+                />
+              )
+            )}
+
+            {view === "INACTIVE_CUSTOMERS" && (
+              isBlocked("CUSTOMERS") ? (
+                <FeatureLockedView
+                  featureName="Konsumen Pasif (Lama Tidak Order)"
+                  reason={getBlockReason("CUSTOMERS") || "license"}
+                />
+              ) : (
+                <InactiveCustomers
+                  customers={store.customers}
+                  companyProfile={store.companyProfile}
                 />
               )
             )}
