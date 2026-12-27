@@ -613,6 +613,7 @@ export type CustomerFollowUpStatus =
 export interface CustomerFollowUpRecord {
   status: CustomerFollowUpStatus;
   note: string;
+  phoneOverride?: string;
   updatedAt: string;
 }
 

@@ -702,6 +702,41 @@ export function calculateInactivityMetrics(
   };
 }
 
+export const DEFAULT_FOLLOW_UP_TEMPLATE =
+  "Halo Bapak/Ibu {nama}, salam hangat dari {perusahaan}. Kami melihat pesanan terakhir Anda tercatat pada {tanggal_terakhir} ({lama_tidak_order} yang lalu). Produk langganan Anda seperti {produk_teratas} saat ini tersedia kembali. Apakah ada kebutuhan stok atau pesanan baru yang bisa kami bantu proses hari ini? Terima kasih.";
+
+export const FOLLOW_UP_TEMPLATE_PRESETS: { id: string; label: string; template: string }[] = [
+  {
+    id: "friendly",
+    label: "Ramah & Hangat",
+    template: DEFAULT_FOLLOW_UP_TEMPLATE,
+  },
+  {
+    id: "restock",
+    label: "Pengingat Stok",
+    template:
+      "Assalamu'alaikum / Halo {nama}, apa kabar? Dari {perusahaan}, kami ingin mengingatkan sudah {lama_tidak_order} sejak order terakhir pada {tanggal_terakhir}. Stok {produk_teratas} dan produk lainnya siap kirim hari ini. Jika ada daftar pesanan, silakan balas pesan ini ya. Terima kasih!",
+  },
+  {
+    id: "promo",
+    label: "Sapaan Promo",
+    template:
+      "Halo {nama}, kami dari {perusahaan} rindu melayani Anda kembali! Terakhir Anda order pada {tanggal_terakhir} ({lama_tidak_order} lalu). Ada penawaran menarik khusus untuk repeat order bulan ini. Balas pesan ini untuk info harga & ketersediaan {produk_teratas}. Terima kasih!",
+  },
+];
+
+export function normalizeWhatsAppPhone(phone?: string): string | null {
+  const digits = (phone || "").replace(/\D/g, "");
+  if (!digits || digits.length < 8) return null;
+  if (digits.startsWith("0")) {
+    return "62" + digits.slice(1);
+  }
+  if (!digits.startsWith("62") && digits.length <= 12) {
+    return "62" + digits;
+  }
+  return digits;
+}
+
 export function buildWhatsAppFollowUpUrl(params: {
   phone?: string;
   customerName: string;
@@ -709,16 +744,12 @@ export function buildWhatsAppFollowUpUrl(params: {
   durationText: string;
   companyName?: string;
   topProduct?: string;
+  template?: string;
+  customMessage?: string;
 }): string | null {
-  const digits = (params.phone || "").replace(/\D/g, "");
-  if (!digits || digits.length < 8) return null;
-  let normalized = digits;
-  if (normalized.startsWith("0")) {
-    normalized = "62" + normalized.slice(1);
-  } else if (!normalized.startsWith("62") && normalized.length <= 12) {
-    normalized = "62" + normalized;
-  }
-  const msg = buildFollowUpMessage(params);
+  const normalized = normalizeWhatsAppPhone(params.phone);
+  if (!normalized) return null;
+  const msg = params.customMessage?.trim() || buildFollowUpMessage(params);
   return `https://wa.me/${normalized}?text=${encodeURIComponent(msg)}`;
 }
 
@@ -728,6 +759,7 @@ export function buildFollowUpMessage(params: {
   durationText: string;
   companyName?: string;
   topProduct?: string;
+  template?: string;
 }): string {
   const sender = params.companyName?.trim() || "Kami";
   const lastFormatted = safeFormatDate(
@@ -736,6 +768,20 @@ export function buildFollowUpMessage(params: {
     { locale: idLocale },
     params.lastOrderDate
   );
+
+  const tpl = params.template?.trim();
+  if (tpl) {
+    const productFallback = params.topProduct?.trim() || "produk kebutuhan Anda";
+    return tpl
+      .replace(/\{nama\}/gi, params.customerName)
+      .replace(/\{tanggal_terakhir\}/gi, lastFormatted)
+      .replace(/\{lama_tidak_order\}/gi, params.durationText)
+      .replace(/\{produk_teratas\}/gi, productFallback)
+      .replace(/\{perusahaan\}/gi, sender)
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
   const productLine = params.topProduct
     ? ` Beberapa produk langganan seperti ${params.topProduct} saat ini tersedia kembali.`
     : "";

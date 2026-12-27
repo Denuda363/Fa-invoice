@@ -111,3 +111,22 @@ export function saveFollowUpMap(map: Record<string, CustomerFollowUpRecord>): vo
     console.error("Failed saving customer follow-up notes:", err);
   }
 }
+
+const MESSAGE_TEMPLATE_STORAGE_KEY = "af_faktur_inactive_msg_template_v1";
+
+export function loadMessageTemplate(): string | null {
+  try {
+    const raw = window.localStorage.getItem(MESSAGE_TEMPLATE_STORAGE_KEY);
+    return raw && raw.trim() ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMessageTemplate(template: string): void {
+  try {
+    window.localStorage.setItem(MESSAGE_TEMPLATE_STORAGE_KEY, template);
+  } catch (err) {
+    console.error("Failed saving WhatsApp message template:", err);
+  }
+}

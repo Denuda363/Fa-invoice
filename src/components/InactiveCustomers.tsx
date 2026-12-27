@@ -24,6 +24,7 @@ import {
   Receipt,
   RotateCcw,
   Search,
+  Send,
   Trash2,
   TrendingDown,
   Upload,
@@ -57,6 +58,7 @@ import {
   safeFormatDate,
 } from "../utils";
 import {
+  DEFAULT_FOLLOW_UP_TEMPLATE,
   FOLLOW_UP_STATUS_LABELS,
   InactivityMetrics,
   buildFollowUpMessage,
@@ -72,10 +74,13 @@ import {
   clearInactiveCustomerDataset,
   loadFollowUpMap,
   loadInactiveCustomerDataset,
+  loadMessageTemplate,
   saveFollowUpMap,
   saveInactiveCustomerDataset,
+  saveMessageTemplate,
 } from "../utils/inactiveCustomerStorage";
 import { Pagination } from "./Pagination";
+import { InactiveMessageModal } from "./InactiveMessageModal";
 
 interface InactiveCustomersProps {
   customers: Customer[];
@@ -228,6 +233,14 @@ export function InactiveCustomers({
   const [quickLookupOpen, setQuickLookupOpen] = useState(false);
   const quickLookupBoxRef = useRef<HTMLDivElement>(null);
 
+  const [messageTemplate, setMessageTemplate] = useState<string>(DEFAULT_FOLLOW_UP_TEMPLATE);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [messageModal, setMessageModal] = useState<{
+    isOpen: boolean;
+    mode: "single" | "bulk";
+    targets: EnrichedCustomerRow[];
+  }>({ isOpen: false, mode: "bulk", targets: [] });
+
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -251,6 +264,8 @@ export function InactiveCustomers({
         if (!cancelled) {
           setDataset(loadedDataset);
           setFollowUps(loadedFollowUps);
+          const savedTpl = loadMessageTemplate();
+          if (savedTpl) setMessageTemplate(savedTpl);
         }
       } catch (err) {
         console.error("Failed loading inactive customer dataset:", err);
@@ -546,13 +561,41 @@ export function InactiveCustomers({
     if (file) void processExcelFile(file);
   };
 
+  const resolveRowPhone = (row: EnrichedCustomerRow): string =>
+    row.followUp?.phoneOverride ?? row.master?.phone ?? "";
+
+  const handleTemplateChange = (nextTemplate: string) => {
+    setMessageTemplate(nextTemplate);
+    saveMessageTemplate(nextTemplate);
+  };
+
+  const handleSavePhoneOverride = (customerKey: string, phone: string) => {
+    const cleanPhone = phone.trim().slice(0, 30);
+    setFollowUps((prev) => {
+      const existing = prev[customerKey];
+      const next: Record<string, CustomerFollowUpRecord> = {
+        ...prev,
+        [customerKey]: {
+          status: existing?.status || "NONE",
+          note: existing?.note || "",
+          phoneOverride: cleanPhone || undefined,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      saveFollowUpMap(next);
+      return next;
+    });
+  };
+
   const handleQuickStatusChange = (customerKey: string, status: CustomerFollowUpStatus) => {
     setFollowUps((prev) => {
+      const existing = prev[customerKey];
       const next: Record<string, CustomerFollowUpRecord> = {
         ...prev,
         [customerKey]: {
           status,
-          note: prev[customerKey]?.note || "",
+          note: existing?.note || "",
+          phoneOverride: existing?.phoneOverride,
           updatedAt: new Date().toISOString(),
         },
       };
@@ -565,11 +608,13 @@ export function InactiveCustomers({
     if (!selectedRow) return;
     const key = selectedRow.customer.key;
     setFollowUps((prev) => {
+      const existing = prev[key];
       const next: Record<string, CustomerFollowUpRecord> = {
         ...prev,
         [key]: {
           status: statusDraft,
           note: noteDraft.trim().slice(0, 500),
+          phoneOverride: existing?.phoneOverride,
           updatedAt: new Date().toISOString(),
         },
       };
@@ -586,6 +631,7 @@ export function InactiveCustomers({
       durationText: row.metrics.labelFull,
       companyName: companyProfile?.name,
       topProduct: row.customer.topProducts[0]?.name,
+      template: messageTemplate,
     });
     try {
       await navigator.clipboard.writeText(msg);
@@ -595,6 +641,46 @@ export function InactiveCustomers({
     } catch {
       showNotice("error", "Gagal menyalin pesan ke clipboard.");
     }
+  };
+
+  const toggleRowSelection = (customerKey: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(customerKey)) next.delete(customerKey);
+      else next.add(customerKey);
+      return next;
+    });
+  };
+
+  const allFilteredSelected =
+    filteredRows.length > 0 && filteredRows.every((r) => selectedKeys.has(r.customer.key));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedKeys((prev) => {
+      if (allFilteredSelected) {
+        const next = new Set(prev);
+        filteredRows.forEach((r) => next.delete(r.customer.key));
+        return next;
+      }
+      const next = new Set(prev);
+      filteredRows.forEach((r) => next.add(r.customer.key));
+      return next;
+    });
+  };
+
+  const openSingleMessageModal = (row: EnrichedCustomerRow) => {
+    setMessageModal({ isOpen: true, mode: "single", targets: [row] });
+  };
+
+  const openBulkMessageModal = (onlySelected = false) => {
+    const targets = onlySelected
+      ? filteredRows.filter((r) => selectedKeys.has(r.customer.key))
+      : filteredRows;
+    if (targets.length === 0) {
+      showNotice("error", "Tidak ada konsumen yang dipilih untuk dikirimi pesan.");
+      return;
+    }
+    setMessageModal({ isOpen: true, mode: "bulk", targets });
   };
 
   const handleExportExcel = () => {
@@ -628,6 +714,8 @@ export function InactiveCustomers({
     setQuickLookupSelectedKey(null);
     setQuickLookupQuery("");
     setQuickLookupOpen(false);
+    setSelectedKeys(new Set());
+    setMessageModal({ isOpen: false, mode: "bulk", targets: [] });
     setConfirmClearOpen(false);
     setShowUploadPanel(false);
     showNotice("success", "Seluruh data laporan pembelanjaan Excel telah dihapus dari perangkat ini.");
@@ -715,8 +803,18 @@ export function InactiveCustomers({
               <button
                 type="button"
                 disabled={filteredRows.length === 0}
-                onClick={handleExportExcel}
+                onClick={() => openBulkMessageModal(false)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
+                title="Kirim pesan WhatsApp ke semua konsumen pada filter aktif"
+              >
+                <Send size={15} />
+                <span>Kirim Semua ({filteredRows.length})</span>
+              </button>
+              <button
+                type="button"
+                disabled={filteredRows.length === 0}
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition-colors disabled:opacity-50"
               >
                 <FileDown size={15} />
                 <span>Export Excel ({filteredRows.length})</span>
@@ -1203,13 +1301,15 @@ export function InactiveCustomers({
 
             {quickLookupRow && (() => {
               const lastInv = quickLookupRow.customer.invoices[0];
+              const lookupPhone = resolveRowPhone(quickLookupRow);
               const waUrl = buildWhatsAppFollowUpUrl({
-                phone: quickLookupRow.master?.phone,
+                phone: lookupPhone,
                 customerName: quickLookupRow.customer.name,
                 lastOrderDate: quickLookupRow.customer.lastOrderDate,
                 durationText: quickLookupRow.metrics.labelFull,
                 companyName: companyProfile?.name,
                 topProduct: quickLookupRow.customer.topProducts[0]?.name,
+                template: messageTemplate,
               });
               return (
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
@@ -1227,25 +1327,22 @@ export function InactiveCustomers({
                           {quickLookupRow.metrics.labelFull}
                         </span>
                       </div>
-                      {quickLookupRow.master?.phone && (
+                      {lookupPhone && (
                         <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1 mt-0.5">
                           <Phone size={12} />
-                          <span>{quickLookupRow.master.phone}</span>
+                          <span>{lookupPhone}</span>
                         </p>
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {waUrl && (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
-                        >
-                          <MessageCircle size={14} />
-                          <span>WhatsApp</span>
-                        </a>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => openSingleMessageModal(quickLookupRow)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                      >
+                        <MessageCircle size={14} />
+                        <span>{waUrl ? "Kirim Pesan" : "Isi WA & Kirim"}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setSelectedRowKey(quickLookupRow.customer.key)}
@@ -1648,6 +1745,35 @@ export function InactiveCustomers({
             </div>
           )}
 
+          {/* Selection Action Bar for Bulk Messaging */}
+          {filteredRows.length > 0 && selectedKeys.size > 0 && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 text-emerald-900 font-bold">
+                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                <span>
+                  {filteredRows.filter((r) => selectedKeys.has(r.customer.key)).length} konsumen dipilih
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openBulkMessageModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs transition-colors"
+                >
+                  <Send size={13} />
+                  <span>Kirim Pesan ke Pilihan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedKeys(new Set())}
+                  className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100/50 text-emerald-800 font-bold"
+                >
+                  Batal Pilih
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Results Table (Desktop) */}
           <div className="hidden md:block rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             {filteredRows.length === 0 ? (
@@ -1665,7 +1791,16 @@ export function InactiveCustomers({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      <th className="py-3 px-4 w-10">#</th>
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                          title="Pilih semua konsumen pada filter aktif"
+                        />
+                      </th>
+                      <th className="py-3 px-2 w-10">#</th>
                       <th className="py-3 px-4">Konsumen</th>
                       <th className="py-3 px-4">Order Terakhir</th>
                       <th className="py-3 px-4">Lama Tidak Order</th>
@@ -1681,14 +1816,8 @@ export function InactiveCustomers({
                         pageSize === 0 ? idx + 1 : (safeCurrentPage - 1) * pageSize + idx + 1;
                       const currentStatus: CustomerFollowUpStatus =
                         row.followUp?.status || "NONE";
-                      const waUrl = buildWhatsAppFollowUpUrl({
-                        phone: row.master?.phone,
-                        customerName: row.customer.name,
-                        lastOrderDate: row.customer.lastOrderDate,
-                        durationText: row.metrics.labelFull,
-                        companyName: companyProfile?.name,
-                        topProduct: row.customer.topProducts[0]?.name,
-                      });
+                      const rowPhone = resolveRowPhone(row);
+                      const isChecked = selectedKeys.has(row.customer.key);
                       const isOverdueCycle =
                         row.customer.avgOrderIntervalDays !== null &&
                         row.metrics.daysInactive >= row.customer.avgOrderIntervalDays * 2;
@@ -1696,9 +1825,20 @@ export function InactiveCustomers({
                       return (
                         <tr
                           key={row.customer.key}
-                          className="hover:bg-blue-50/30 transition-colors align-middle"
+                          className={`transition-colors align-middle ${
+                            isChecked ? "bg-emerald-50/40" : "hover:bg-blue-50/30"
+                          }`}
                         >
-                          <td className="py-3 px-4 text-slate-400 font-semibold tabular-nums">
+                          <td className="py-3 pl-4 pr-2">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleRowSelection(row.customer.key)}
+                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                              aria-label={`Pilih ${row.customer.name}`}
+                            />
+                          </td>
+                          <td className="py-3 px-2 text-slate-400 font-semibold tabular-nums">
                             {rank}
                           </td>
                           <td className="py-3 px-4 min-w-[200px]">
@@ -1710,14 +1850,14 @@ export function InactiveCustomers({
                               <p className="font-extrabold text-slate-900 group-hover:text-blue-600 transition-colors">
                                 {row.customer.name}
                               </p>
-                              {row.master?.phone ? (
+                              {rowPhone ? (
                                 <p className="text-[11px] text-emerald-700 flex items-center gap-1 mt-0.5">
                                   <Phone size={10} />
-                                  <span>{row.master.phone}</span>
+                                  <span>{rowPhone}</span>
                                 </p>
                               ) : (
                                 <p className="text-[11px] text-slate-400 mt-0.5">
-                                  Belum terhubung kontak Master
+                                  Belum ada nomor WA
                                 </p>
                               )}
                             </button>
@@ -1825,17 +1965,15 @@ export function InactiveCustomers({
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
-                              {waUrl && (
-                                <a
-                                  href={waUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="p-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors"
-                                  title={`Hubungi ${row.customer.name} via WhatsApp`}
-                                >
-                                  <MessageCircle size={14} />
-                                </a>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => openSingleMessageModal(row)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-[11px] font-bold transition-colors"
+                                title={`Kirim pesan WhatsApp ke ${row.customer.name}`}
+                              >
+                                <MessageCircle size={13} />
+                                <span>Pesan</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setSelectedRowKey(row.customer.key)}
@@ -1867,24 +2005,29 @@ export function InactiveCustomers({
               paginatedRows.map((row) => {
                 const currentStatus: CustomerFollowUpStatus =
                   row.followUp?.status || "NONE";
-                const waUrl = buildWhatsAppFollowUpUrl({
-                  phone: row.master?.phone,
-                  customerName: row.customer.name,
-                  lastOrderDate: row.customer.lastOrderDate,
-                  durationText: row.metrics.labelFull,
-                  companyName: companyProfile?.name,
-                  topProduct: row.customer.topProducts[0]?.name,
-                });
+                const isChecked = selectedKeys.has(row.customer.key);
                 return (
                   <div
                     key={row.customer.key}
-                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5"
+                    className={`rounded-2xl border p-4 shadow-sm space-y-2.5 ${
+                      isChecked
+                        ? "border-emerald-300 bg-emerald-50/30"
+                        : "border-slate-200 bg-white"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-extrabold text-slate-900 truncate">
-                          {row.customer.name}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleRowSelection(row.customer.key)}
+                          className="mt-1 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                          aria-label={`Pilih ${row.customer.name}`}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold text-slate-900 truncate">
+                            {row.customer.name}
+                          </p>
                         <p className="text-[11px] text-slate-500">
                           Terakhir order:{" "}
                           <strong className="text-slate-700">
@@ -1899,6 +2042,7 @@ export function InactiveCustomers({
                             {formatCurrency(row.customer.invoices[0].amount)}
                           </p>
                         )}
+                        </div>
                       </div>
                       <span
                         className={`px-2 py-0.5 rounded-lg border text-[11px] font-extrabold shrink-0 ${getInactivityBadgeClass(
@@ -1945,17 +2089,14 @@ export function InactiveCustomers({
                       </select>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {waUrl && (
-                          <a
-                            href={waUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            aria-label="WhatsApp"
-                          >
-                            <MessageCircle size={15} />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => openSingleMessageModal(row)}
+                          className="p-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200"
+                          aria-label="Kirim Pesan WhatsApp"
+                        >
+                          <MessageCircle size={15} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => setSelectedRowKey(row.customer.key)}
@@ -2157,28 +2298,14 @@ export function InactiveCustomers({
                           : "Salin Pesan"}
                       </span>
                     </button>
-                    {(() => {
-                      const waUrl = buildWhatsAppFollowUpUrl({
-                        phone: selectedRow.master?.phone,
-                        customerName: selectedRow.customer.name,
-                        lastOrderDate: selectedRow.customer.lastOrderDate,
-                        durationText: selectedRow.metrics.labelFull,
-                        companyName: companyProfile?.name,
-                        topProduct: selectedRow.customer.topProducts[0]?.name,
-                      });
-                      if (!waUrl) return null;
-                      return (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                        >
-                          <MessageCircle size={13} />
-                          <span>Kirim WhatsApp</span>
-                        </a>
-                      );
-                    })()}
+                    <button
+                      type="button"
+                      onClick={() => openSingleMessageModal(selectedRow)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                    >
+                      <MessageCircle size={13} />
+                      <span>Kirim WhatsApp</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2339,6 +2466,19 @@ export function InactiveCustomers({
           </div>
         </div>
       )}
+      {/* Single & Bulk WhatsApp Message Modal */}
+      <InactiveMessageModal
+        isOpen={messageModal.isOpen}
+        mode={messageModal.mode}
+        targets={messageModal.targets}
+        companyName={companyProfile?.name}
+        template={messageTemplate}
+        onTemplateChange={handleTemplateChange}
+        onSavePhoneOverride={handleSavePhoneOverride}
+        onMarkContacted={(customerKey) => handleQuickStatusChange(customerKey, "CONTACTED")}
+        onClose={() => setMessageModal((prev) => ({ ...prev, isOpen: false }))}
+        onNotify={showNotice}
+      />
     </div>
   );
 }
